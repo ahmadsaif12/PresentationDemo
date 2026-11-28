@@ -325,7 +325,9 @@
         /* ============================================================
            SCREEN 3: Chat
            ============================================================ */
-        .screen-chat { flex-direction: column; }
+        .screen.screen-chat { flex-direction: row; }
+        .screen.screen-chat.active { flex-direction: row; }
+        .chat-app { flex: 1; display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
 
         .chat-header {
             display: flex;
@@ -351,6 +353,35 @@
         .header-control select, .header-control input { padding: 6px 10px; font-size: 12px; min-width: 140px; }
 
         .chat-main { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+
+        /* Chat history sidebar (ChatGPT-style) */
+        .chat-sidebar { width: 260px; flex-shrink: 0; background: var(--bg-secondary); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 12px; gap: 10px; overflow: hidden; }
+        .chat-new-btn { width: 100%; justify-content: center; }
+
+        .chat-sidebar-top { display: flex; gap: 8px; align-items: center; }
+        .chat-sidebar-top .chat-new-btn { flex: 1; }
+        .sidebar-toggle { flex-shrink: 0; }
+        .screen-chat.sidebar-collapsed .chat-sidebar { display: none; }
+        .screen-chat .sidebar-show { display: none; }
+        .screen-chat.sidebar-collapsed .sidebar-show { display: inline-flex; }
+        .chat-history { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding-right: 2px; }
+        .chat-history-search { display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text-muted); }
+        .chat-history-search input { flex: 1; min-width: 0; border: none; background: transparent; padding: 4px 0; font-size: 12px; color: var(--text-primary); }
+        .chat-history-search input:focus { outline: none; box-shadow: none; }
+        .chat-history-group-label { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-muted); padding: 12px 10px 4px; }
+        .chat-history-item { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: var(--radius-sm); cursor: pointer; color: var(--text-secondary); border: 1px solid transparent; transition: all var(--transition); }
+        .chat-history-item:hover { background: var(--bg-tertiary); color: var(--text-primary); }
+        .chat-history-item.active { background: var(--bg-tertiary); color: var(--text-primary); border-color: var(--border); }
+        .chat-history-item .chat-history-title { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .chat-history-item .chat-history-icon { flex-shrink: 0; color: var(--text-muted); display: flex; }
+        .chat-history-item .chat-history-main { flex: 1; min-width: 0; }
+        .chat-history-item .chat-history-time { flex-shrink: 0; font-size: 10px; color: var(--text-muted); }
+        .chat-history-item .chat-history-del { opacity: 0; flex-shrink: 0; border: none; background: transparent; color: var(--text-muted); cursor: pointer; font-size: 14px; padding: 2px 4px; border-radius: 4px; }
+        .chat-history-item:hover .chat-history-del { opacity: 1; }
+        .chat-history-item .chat-history-del:hover { color: var(--error); background: var(--error-light); }
+        .chat-history-empty { font-size: 12px; color: var(--text-muted); padding: 8px; text-align: center; }
+        @media (max-width: 768px) { .chat-sidebar { width: 200px; } }
+        @media (max-width: 600px) { .chat-sidebar { display: none; } }
 
         .chat-messages { flex: 1; overflow-y: auto; padding: 24px; display: flex; flex-direction: column; gap: 20px; }
         .chat-messages::-webkit-scrollbar { width: 6px; }
@@ -388,17 +419,21 @@
         .message .text hr { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
 
         /* Tables */
-        .table-wrapper { overflow-x: auto; margin: 12px 0; border: 1px solid var(--border); border-radius: var(--radius-sm); }
-        .message table { width: 100%; border-collapse: collapse; font-size: 12px; font-family: var(--font-sans); min-width: 600px; }
-        .message th, .message td { padding: 8px 12px; text-align: left; border-bottom: 1px solid var(--border); }
-        .message th { background: var(--bg-tertiary); font-weight: 600; color: var(--text-primary); white-space: nowrap; cursor: pointer; user-select: none; position: sticky; top: 0; z-index: 1; }
+        .table-wrapper { overflow-x: auto; margin: 12px 0; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-card); }
+        .message table { width: 100%; border-collapse: collapse; font-size: 12px; font-family: var(--font-sans); }
+        .message .table-wrapper > table { min-width: 480px; }
+        .message th, .message td { padding: 9px 14px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: top; }
+        .message th { background: var(--bg-tertiary); font-weight: 600; color: var(--text-primary); white-space: nowrap; cursor: pointer; user-select: none; position: sticky; top: 0; z-index: 1; letter-spacing: 0.2px; }
         .message th:hover { background: var(--border); }
         .message th.sorted-asc::after { content: ' ▲'; font-size: 10px; }
         .message th.sorted-desc::after { content: ' ▼'; font-size: 10px; }
-        .message td { color: var(--text-primary); }
-        .message tr:hover td { background: var(--bg-tertiary); }
-        .message td.number { text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+        .message td { color: var(--text-primary); word-break: break-word; }
+        .message tbody tr:nth-child(even) td { background: rgba(127, 127, 127, 0.045); }
+        .message tbody tr:hover td { background: var(--bg-tertiary); }
+        .message tbody tr:last-child td { border-bottom: none; }
+        .message td.number { text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
         .message td.date { font-family: var(--font-mono); white-space: nowrap; }
+        .message td.number, .message th.number { text-align: right; }
         .table-search { padding: 8px 12px; background: var(--bg-tertiary); border-bottom: 1px solid var(--border); display: flex; gap: 8px; align-items: center; font-size: 12px; }
         .table-search input { flex: 1; padding: 6px 10px; font-size: 12px; }
 
@@ -406,6 +441,17 @@
         .chart-wrapper { margin: 12px 0; background: var(--bg-primary); border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
         .chart-header { padding: 10px 12px; background: var(--bg-tertiary); border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 500; }
         .chart-container { padding: 16px; min-height: 280px; position: relative; }
+        /* renderChart output uses class="chart" */
+        .chart { margin: 12px 0; padding: 14px 14px 10px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
+        .chart-title { font-size: 13px; font-weight: 600; color: var(--text-primary); margin-bottom: 10px; }
+        .chart svg { display: block; width: 100%; max-width: 640px; height: auto; max-height: 300px; color: var(--text-muted); }
+        .chart svg text { fill: var(--text-secondary); }
+        .chart .table-wrapper { margin: 10px 0 2px; border-radius: 6px; }
+        .chart .table-wrapper > table { min-width: 0; font-size: 11px; }
+        .chart .table-wrapper th, .chart .table-wrapper td { padding: 6px 10px; }
+        .chart .table-wrapper th { cursor: default; position: static; background: var(--bg-tertiary); }
+        .chart .table-wrapper th:hover { background: var(--bg-tertiary); }
+        .chart .table-wrapper tbody tr:nth-child(even) td { background: transparent; }
 
         /* Collapsible "How extracted" */
         .extraction { margin-top: 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
@@ -562,13 +608,12 @@
             </div>
 
             <div class="settings-body">
-                <!-- Config Switcher -->
-                <div class="config-switcher" id="configSwitcher" style="display: none;">
-                    <label for="configSelect" class="sr-only">Select Configuration</label>
-                    <select id="configSelect" onchange="switchConfig(this.value)">
-                        <option value="">Select a saved configuration...</option>
-                    </select>
-                    <button class="btn btn-secondary btn-sm" onclick="showNewConfigForm()">+ New</button>
+                <!-- Company name input (replaces saved-configuration dropdown) -->
+                <div class="config-switcher" id="configSwitcher">
+                    <label for="configCompanyInput" class="sr-only">Company name</label>
+                    <input type="text" id="configCompanyInput" name="configCompanyInput" placeholder="Your company name"
+                           autocomplete="off" oninput="syncCompanyName(this.value)">
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="showNewConfigForm()">+ New</button>
                 </div>
 
                 <form id="settingsForm" novalidate>
@@ -665,7 +710,7 @@
                     <!-- Config Name -->
                     <div class="section">
                         <div class="field-group">
-                            <label for="configName">Configuration Name</label>
+                            <label for="configName">Company Name</label>
                             <div class="input-wrapper">
                                 <input type="text" id="configName" name="configName" placeholder="My Company (auto-generated if empty)">
                             </div>
@@ -717,8 +762,28 @@
 
     <!-- SCREEN 3: Chat -->
     <div class="screen screen-chat" id="screenChat">
+        <!-- Chat history sidebar (ChatGPT-style) -->
+        <aside class="chat-sidebar" id="chatSidebar">
+            <div class="chat-sidebar-top">
+                <button type="button" class="btn btn-secondary btn-sm sidebar-toggle" onclick="toggleSidebar()" title="Hide sidebar" aria-label="Hide sidebar">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+                </button>
+                <button type="button" class="btn btn-primary btn-sm chat-new-btn" onclick="newChat()">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg> New Chat
+                </button>
+            </div>
+            <div class="chat-history-search">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input type="text" id="chatHistorySearch" placeholder="Search chats..." oninput="renderSidebar()">
+            </div>
+            <div class="chat-history" id="chatHistory" aria-label="Chat history"></div>
+        </aside>
+        <div class="chat-app">
         <header class="chat-header">
             <div class="chat-header-left">
+                <button type="button" class="btn btn-secondary btn-sm sidebar-toggle sidebar-show" onclick="toggleSidebar()" title="Show sidebar" aria-label="Show sidebar">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+                </button>
                 <div class="company-badge" id="chatCompanyBadge" onclick="showConfigSwitcher()">
                     <span class="dot"></span>
                     <span id="chatCompanyName">Company</span>
@@ -761,8 +826,10 @@
                     <button class="chat-input-btn" id="voiceBtn" onclick="toggleVoice()" title="Voice input">
                         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
                     </button>
-                    <button class="chat-input-btn secondary" id="sendBtn" onclick="sendMessage()" aria-label="Send message">
-                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+                    <!-- Send button; becomes a square Stop in the same slot while generating -->
+                    <button class="chat-input-btn secondary" id="sendBtn" onclick="onSendOrStop()" aria-label="Send message" title="Send">
+                        <svg id="sendIcon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+                        <svg id="stopIcon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display:none;"><rect x="6" y="6" width="12" height="12" rx="1" fill="currentColor" stroke="none"/></svg>
                     </button>
                 </div>
                 <div class="input-hints">
@@ -772,6 +839,7 @@
                 </div>
             </div>
         </main>
+        </div>
     </div>
 
     <!-- MODAL: Test Connection Result -->
@@ -871,6 +939,7 @@
             asOfDate: '',
             isRecording: false,
             recognition: null,
+            mediaRecorder: null,
             lastTableData: null,
             // Additive: optional ledger/party name (GlDesc) to focus chat answers on. Empty = unchanged behavior.
             currentGlDesc: '',
@@ -962,18 +1031,10 @@
             fetch('/api/configs')
                 .then(r => r.json())
                 .then(data => {
-                    const select = $('configSelect');
                     const list = $('configSwitcherList');
-                    select.innerHTML = '<option value="">Select a saved configuration...</option>';
                     list.innerHTML = '';
 
                     data.configs.forEach(cfg => {
-                        // Select dropdown
-                        const opt = document.createElement('option');
-                        opt.value = cfg.id;
-                        opt.textContent = cfg.name + (cfg.is_current ? ' (current)' : '');
-                        select.appendChild(opt);
-
                         // Switcher modal list
                         const item = document.createElement('div');
                         item.style.cssText = 'padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); display: flex; justify-content: space-between; align-items: center; cursor: pointer; transition: all var(--transition);';
@@ -992,24 +1053,36 @@
                         list.appendChild(item);
                     });
 
-                    if (data.configs.length > 1) {
-                        $('configSwitcher').style.display = 'flex';
-                    }
-
-                    // Set current in select
+                    // Reflect current company name in the input
                     const current = data.configs.find(c => c.is_current);
                     if (current) {
-                        select.value = current.id;
                         state.currentConfigId = current.id;
+                        const companyInput = $('configCompanyInput');
+                        if (companyInput && !companyInput.value) companyInput.value = current.name || '';
                     }
                 });
         }
+
+        // Keep the saved-configuration name field in sync with the company name input.
+        function syncCompanyName(value) {
+            const nameField = $('configName');
+            if (nameField) nameField.value = value;
+        }
+        // ...and the reverse direction.
+        document.addEventListener('input', (e) => {
+            if (e.target && e.target.id === 'configName') {
+                const companyInput = $('configCompanyInput');
+                if (companyInput) companyInput.value = e.target.value;
+            }
+        });
 
         function showNewConfigForm() {
             closeModal(null, 'modalConfigSwitcher');
             // Reset form
             $('settingsForm').reset();
             $('configName').value = '';
+            const companyInput = $('configCompanyInput');
+            if (companyInput) companyInput.value = '';
             updateFinalUrl();
             showScreen('settings');
         }
@@ -1259,6 +1332,10 @@
             `;
             showScreen('chat');
             loadChatSuggestions();
+            // goToChat starts a fresh conversation; keep saved history in the sidebar.
+            activeChatId = null;
+            currentMessages = [];
+            renderSidebar();
         }
 
         // Additive: suggested-questions list inside chat panel; click karke poochho.
@@ -1310,6 +1387,8 @@
         function newChat() {
             loadChatSuggestions();
             state.sessionId = '';
+            activeChatId = null;
+            currentMessages = [];
             $('chatMessages').innerHTML = `
                 <div class="empty-state" id="emptyState">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
@@ -1319,6 +1398,7 @@
             `;
             $('chatInput').value = '';
             $('chatInput').focus();
+            renderSidebar();
         }
 
         function showConfigSwitcher() {
@@ -1334,17 +1414,81 @@
         // ============================================================
         // Chat Messaging
         // ============================================================
+        let recallIndex = -1;  // ChatGPT-style ↑/↓ recall of previously sent questions
+
+        function sentQuestions() {
+            return currentMessages.filter(m => m.role === 'user' && (m.content || '').trim()).map(m => m.content);
+        }
+
+        function resizeInput(input) {
+            input.style.height = 'auto';
+            input.style.height = Math.min(input.scrollHeight, 160) + 'px';
+        }
+
         function handleInputKeydown(e) {
+            const input = $('chatInput');
             if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
-                sendMessage();
+                if (!generating) sendMessage();
+                return;
             }
+            // Arrow Up: recall previous questions (ChatGPT-style), only when caret at start/empty.
+            if (e.key === 'ArrowUp' && !e.shiftKey) {
+                const atStart = input.selectionStart === 0 && input.selectionEnd === 0;
+                if (!input.value.trim() || atStart) {
+                    const sent = sentQuestions();
+                    if (sent.length) {
+                        e.preventDefault();
+                        recallIndex = Math.min(recallIndex + 1, sent.length - 1);
+                        input.value = sent[sent.length - 1 - recallIndex];
+                        resizeInput(input);
+                        const len = input.value.length;
+                        input.setSelectionRange(len, len);
+                    }
+                }
+                return;
+            }
+            // Arrow Down: walk back toward newer questions / clear.
+            if (e.key === 'ArrowDown' && !e.shiftKey && recallIndex >= 0) {
+                const sent = sentQuestions();
+                e.preventDefault();
+                recallIndex--;
+                input.value = recallIndex >= 0 ? sent[sent.length - 1 - recallIndex] : '';
+                resizeInput(input);
+                const len = input.value.length;
+                input.setSelectionRange(len, len);
+            }
+        }
+
+        // Abort the in-flight request, if any (stop button).
+        let activeController = null;
+        let generating = false;
+
+        // Send arrow <-> square Stop in the SAME slot (ChatGPT-style).
+        function setGenerating(on) {
+            generating = on;
+            const sendIcon = $('sendIcon');
+            const stopIcon = $('stopIcon');
+            const btn = $('sendBtn');
+            if (sendIcon) sendIcon.style.display = on ? 'none' : '';
+            if (stopIcon) stopIcon.style.display = on ? '' : 'none';
+            if (btn) {
+                btn.classList.toggle('stop', on);
+                btn.setAttribute('aria-label', on ? 'Stop' : 'Send message');
+                btn.title = on ? 'Stop' : 'Send';
+            }
+        }
+
+        function onSendOrStop() {
+            if (generating) { stopGeneration(); return; }
+            sendMessage();
         }
 
         async function sendMessage() {
             const input = $('chatInput');
             const message = input.value.trim();
-            if (!message) return;
+            if (!message || generating) return;
+            recallIndex = -1;
 
             // Remove empty state
             const emptyState = $('emptyState');
@@ -1366,6 +1510,11 @@
                 if (m) glDesc = m[1].trim();
             }
 
+            // Stop button: allow aborting an in-flight request.
+            const controller = new AbortController();
+            activeController = controller;
+            setGenerating(true);
+
             try {
                 const res = await fetch('/api/chat', {
                     method: 'POST',
@@ -1376,7 +1525,8 @@
                         config_id: state.currentConfigId,
                         as_of_date: state.asOfDate,
                         gl_desc: glDesc
-                    })
+                    }),
+                    signal: controller.signal
                 });
                 const data = await res.json();
 
@@ -1391,11 +1541,147 @@
                 }
             } catch (err) {
                 hideTyping(typingId);
-                addMessage('assistant', 'Connection error. Please try again.');
-                showToast('Connection error', 'error');
+                if (err && err.name === 'AbortError') {
+                    addMessage('assistant', '⏹ Stopped.');
+                } else {
+                    addMessage('assistant', 'Connection error. Please try again.');
+                    showToast('Connection error', 'error');
+                }
+            } finally {
+                if (activeController === controller) activeController = null;
+                setGenerating(false);
             }
 
             input.focus();
+        }
+
+        // Abort the in-flight request, if any.
+        function stopGeneration() {
+            if (activeController) activeController.abort();
+        }
+
+        // ============================================================
+        // Chat history sidebar (ChatGPT-style; persisted in localStorage)
+        // ============================================================
+        const HISTORY_KEY = 'chat_history';
+        let historyChats = histLoad();
+        let activeChatId = null;
+        let currentMessages = [];
+        let restoringChat = false;
+
+        function histLoad() { try { return JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]'); } catch (e) { return []; } }
+        function histSave() { try { localStorage.setItem(HISTORY_KEY, JSON.stringify(historyChats)); } catch (e) {} }
+
+        function chatTitle(messages) {
+            const firstUser = messages.find(m => m.role === 'user' && (m.content || '').trim());
+            const raw = (firstUser ? firstUser.content : 'New chat').replace(/\s+/g, ' ').trim();
+            return raw.length > 42 ? raw.slice(0, 42) + '…' : raw;
+        }
+
+        function syncActiveChat() {
+            if (!currentMessages.length) return;
+            if (!activeChatId) activeChatId = 'chat-' + Date.now();
+            let chat = historyChats.find(c => c.id === activeChatId);
+            if (!chat) {
+                chat = { id: activeChatId, title: 'New chat', sessionId: state.sessionId || '', createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
+                historyChats.unshift(chat);
+            }
+            chat.messages = currentMessages.slice();
+            chat.title = chatTitle(currentMessages);
+            if (state.sessionId) chat.sessionId = state.sessionId;
+            chat.updatedAt = Date.now();
+            histSave();
+        }
+
+        function toggleSidebar() {
+            const sc = $('screenChat');
+            if (!sc) return;
+            const collapsed = sc.classList.toggle('sidebar-collapsed');
+            try { localStorage.setItem('sidebar_collapsed', collapsed ? '1' : '0'); } catch (e) {}
+        }
+
+        const CHAT_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
+
+        function histTime(ts) {
+            if (!ts) return '';
+            const d = new Date(ts); const diff = Date.now() - ts;
+            if (diff < 60000) return 'just now';
+            if (diff < 3600000) return Math.floor(diff / 60000) + 'm';
+            if (diff < 86400000) return Math.floor(diff / 3600000) + 'h';
+            if (diff < 604800000) return Math.floor(diff / 86400000) + 'd';
+            return d.toLocaleDateString([], { day: '2-digit', month: 'short' });
+        }
+
+        function histGroup(ts) {
+            if (!ts) return 'Earlier';
+            const startOfDay = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+            const today = startOfDay(new Date());
+            const t = startOfDay(new Date(ts));
+            if (t === today) return 'Today';
+            if (t === today - 86400000) return 'Yesterday';
+            if (t >= today - 7 * 86400000) return 'Previous 7 days';
+            return 'Earlier';
+        }
+
+        function renderSidebar() {
+            const el = $('chatHistory');
+            if (!el) return;
+            historyChats = historyChats.filter(c => c && typeof c === 'object' && c.id);
+            if (!historyChats.length) { el.innerHTML = '<div class="chat-history-empty">No chats yet. Start a new chat!</div>'; return; }
+
+            const q = (($('chatHistorySearch') || {}).value || '').trim().toLowerCase();
+            let chats = historyChats.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+            if (q) chats = chats.filter(c => (c.title || '').toLowerCase().includes(q));
+            if (!chats.length) { el.innerHTML = '<div class="chat-history-empty">No matching chats</div>'; return; }
+
+            const groups = [['Today', []], ['Yesterday', []], ['Previous 7 days', []], ['Earlier', []]];
+            chats.forEach(c => { (groups.find(g => g[0] === histGroup(c.updatedAt))[1]).push(c); });
+
+            el.innerHTML = groups.filter(g => g[1].length).map(([label, items]) => `
+                <div class="chat-history-group-label">${label}</div>
+                ${items.map(c => `
+                    <div class="chat-history-item ${c.id === activeChatId ? 'active' : ''}" onclick="openChat('${c.id}')" title="${escapeAttr(c.title)}">
+                        <span class="chat-history-icon">${CHAT_ICON}</span>
+                        <span class="chat-history-main">
+                            <span class="chat-history-title">${escapeHtml(c.title)}</span>
+                        </span>
+                        <span class="chat-history-time">${escapeHtml(histTime(c.updatedAt))}</span>
+                        <button class="chat-history-del" title="Delete" onclick="event.stopPropagation(); removeChat('${c.id}')">✕</button>
+                    </div>`).join('')}
+            `).join('');
+        }
+
+        function openChat(id) {
+            const chat = historyChats.find(c => c.id === id);
+            if (!chat) return;
+            restoringChat = true;
+            activeChatId = id;
+            state.sessionId = chat.sessionId || '';
+            currentMessages = chat.messages.slice();
+            const container = $('chatMessages');
+            container.innerHTML = '';
+            currentMessages.forEach(m => addMessage(m.role, m.content, m.charts || []));
+            container.scrollTop = container.scrollHeight;
+            restoringChat = false;
+            renderSidebar();
+            // Rebuild server-side session so follow-ups keep context.
+            fetch('/api/chat/restore', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    session_id: state.sessionId,
+                    messages: currentMessages
+                        .filter(m => m.role === 'user' || m.role === 'assistant')
+                        .map(m => ({ role: m.role, content: m.content }))
+                })
+            }).then(r => r.json()).then(d => { if (d && d.session_id) state.sessionId = d.session_id; }).catch(() => {});
+        }
+
+        function removeChat(id) {
+            historyChats = historyChats.filter(c => c.id !== id);
+            histSave();
+            if (activeChatId === id) { activeChatId = null; newChat(); }
+            else renderSidebar();
         }
 
         function addMessage(role, content, charts = []) {
@@ -1425,6 +1711,13 @@
 
             // Make tables sortable
             div.querySelectorAll('table').forEach(makeTableSortable);
+
+            // Record into chat history sidebar (skip while restoring a saved chat).
+            if (!restoringChat && (role === 'user' || role === 'assistant')) {
+                currentMessages.push({ role, content, charts: Array.isArray(charts) ? charts : [] });
+                syncActiveChat();
+                renderSidebar();
+            }
         }
 
         function showTyping() {
@@ -1534,7 +1827,7 @@
                     <svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" role="img" aria-label="${escapeAttr(chart.title || 'Chart')}">
                         ${zeroLine}${body}${labelHtml}
                     </svg>
-                    <div class="table-wrapper"><table><thead><tr>${tableHead}</tr></thead><tbody>${tableRows}</tbody></table></div>
+                    ${chart.show_table === false ? '' : `<div class="table-wrapper"><table><thead><tr>${tableHead}</tr></thead><tbody>${tableRows}</tbody></table></div>`}
                 </div>
             `;
         }
@@ -1739,17 +2032,29 @@
         // ============================================================
         // Voice Input
         // ============================================================
-        function toggleVoice() {
-            if (!('webkitSpeechRecognition' in window) && !('SpeechRecognition' in window)) {
-                showToast('Speech recognition not supported in this browser', 'error');
-                return;
-            }
+        const MIC_SVG = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>';
+        const REC_SVG = '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="8"/></svg>';
 
-            if (state.isRecording) {
-                stopVoice();
-            } else {
-                startVoice();
-            }
+        function setVoiceRecording(on) {
+            const btn = $('voiceBtn');
+            if (!btn) return;
+            btn.classList.toggle('recording', on);
+            btn.innerHTML = on ? REC_SVG : MIC_SVG;
+        }
+
+        function appendTranscript(text) {
+            const input = $('chatInput');
+            if (!input || !text) return;
+            const cur = input.value.trim();
+            input.value = (cur ? cur + ' ' : '') + text.trim();
+            input.style.height = 'auto';
+            input.style.height = Math.min(input.scrollHeight, 160) + 'px';
+        }
+
+        function toggleVoice() {
+            if (state.isRecording) { stopVoice(); return; }
+            const hasSpeech = ('webkitSpeechRecognition' in window) || ('SpeechRecognition' in window);
+            if (hasSpeech) startVoice(); else startServerVoice();
         }
 
         function startVoice() {
@@ -1773,36 +2078,91 @@
                 }
                 $('chatInput').value = finalTranscript + interimTranscript;
                 $('chatInput').style.height = 'auto';
-                $('chatInput').style.height = $('chatInput').scrollHeight + 'px';
+                $('chatInput').style.height = Math.min($('chatInput').scrollHeight, 160) + 'px';
             };
 
             state.recognition.onerror = (event) => {
                 console.error('Speech recognition error:', event.error);
-                if (event.error !== 'no-speech') {
-                    showToast(`Voice error: ${event.error}`, 'error');
+                // 'network' = browser speech service unreachable -> fall back to server transcription
+                if (event.error === 'network') {
+                    try { state.recognition.stop(); } catch (e) {}
+                    state.recognition = null;
+                    state.isRecording = false;
+                    startServerVoice();
+                    return;
                 }
+                if (event.error !== 'no-speech') showToast(`Voice error: ${event.error}`, 'error');
                 stopVoice();
             };
 
-            state.recognition.onend = () => {
-                stopVoice();
-            };
+            state.recognition.onend = () => { stopVoice(); };
 
-            state.recognition.start();
-            state.isRecording = true;
-            $('voiceBtn').classList.add('recording');
-            $('voiceBtn').innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="8"/></svg>';
-            showToast('Listening...', 'info');
+            try {
+                state.recognition.start();
+                state.isRecording = true;
+                setVoiceRecording(true);
+                showToast('Listening...', 'info');
+            } catch (e) {
+                console.error('recognition.start failed:', e);
+                state.recognition = null;
+                startServerVoice();  // fall back to server transcription
+            }
+        }
+
+        // Fallback: record mic locally + transcribe on server (OpenAI). No browser speech service needed.
+        async function startServerVoice() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                const mr = new MediaRecorder(stream);
+                const chunks = [];
+                mr.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+                mr.onstop = async () => {
+                    stream.getTracks().forEach(t => t.stop());
+                    const type = mr.mimeType || 'audio/webm';
+                    const blob = new Blob(chunks, { type });
+                    await transcribeBlobOnServer(blob);
+                };
+                state.mediaRecorder = mr;
+                mr.start();
+                state.isRecording = true;
+                setVoiceRecording(true);
+                showToast('Listening... (server transcription)', 'info');
+            } catch (e) {
+                console.error('Mic/server voice error:', e);
+                showToast('Microphone access denied or unavailable', 'error');
+                stopVoice();
+            }
+        }
+
+        async function transcribeBlobOnServer(blob) {
+            try {
+                const fd = new FormData();
+                const ext = (blob.type.includes('mp4') ? 'mp4' : blob.type.includes('ogg') ? 'ogg' : 'webm');
+                fd.append('file', blob, 'audio.' + ext);
+                const res = await fetch('/api/transcribe', { method: 'POST', body: fd });
+                const data = await res.json();
+                if (data && data.success && data.text) {
+                    appendTranscript(data.text);
+                } else {
+                    showToast((data && data.error) || 'Could not transcribe audio', 'error');
+                }
+            } catch (e) {
+                console.error('Transcribe error:', e);
+                showToast('Voice transcription failed', 'error');
+            }
         }
 
         function stopVoice() {
             if (state.recognition) {
-                state.recognition.stop();
+                try { state.recognition.stop(); } catch (e) {}
                 state.recognition = null;
             }
+            if (state.mediaRecorder) {
+                try { if (state.mediaRecorder.state !== 'inactive') state.mediaRecorder.stop(); } catch (e) {}
+                state.mediaRecorder = null;
+            }
             state.isRecording = false;
-            $('voiceBtn').classList.remove('recording');
-            $('voiceBtn').innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>';
+            setVoiceRecording(false);
         }
 
         // ============================================================
@@ -1818,6 +2178,8 @@
         // ============================================================
         document.addEventListener('DOMContentLoaded', async () => {
             applyTheme();
+            renderSidebar();
+            try { if (localStorage.getItem('sidebar_collapsed') === '1') $('screenChat').classList.add('sidebar-collapsed'); } catch (e) {}
             loadConfigs();
 
             // Check if data already loaded
@@ -1832,14 +2194,15 @@
             $('apiKeyPrefix').value = api.api_key_prefix || '';
             $('timeout').value = api.timeout || 30;
             $('configName').value = config.name || '';
+            const companyInput = $('configCompanyInput');
+            if (companyInput) companyInput.value = config.name || '';
             $('openaiModel').value = openai.model || 'gpt-4o-mini';
             $('openaiBase').value = openai.base_url || 'https://api.openai.com/v1';
             updateFinalUrl();
 
             if (config.record_count > 0) {
+                // Remember the loaded config, but always open on the API Settings screen first.
                 state.currentConfigId = config.id;
-                showScreen('welcome');
-                await loadWelcomeData();
             } else if (api.base_url && api.database) {
                 showToast('No company data is loaded yet. Test the API connection, then save again.', 'warning');
             }

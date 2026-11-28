@@ -79,7 +79,7 @@ async def test_ledger_report_tool_is_dispatched(monkeypatch):
     sent_tool_names = {tool["function"]["name"] for tool in sent_tools}
     assert "ledger_report" in sent_tool_names
     assert "export_table" not in sent_tool_names
-    assert "make_chart" not in sent_tool_names
+    assert "make_chart" in sent_tool_names
 
 
 def test_export_tool_is_only_available_for_explicit_export_requests():
@@ -91,8 +91,9 @@ def test_export_tool_is_only_available_for_explicit_export_requests():
 
     assert "export_table" not in amount_tools
     assert "export_table" in export_tools
-    assert "make_chart" not in amount_tools
-    assert "make_chart" not in export_tools
+    # make_chart is always available so any data answer renders chart + table.
+    assert "make_chart" in amount_tools
+    assert "make_chart" in export_tools
 
 
 @pytest.mark.asyncio

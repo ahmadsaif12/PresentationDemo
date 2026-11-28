@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -70,6 +70,30 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def cache_control(request: Request, call_next):
+    """Cache-Control configuration.
+
+    - Non-GET (mutations) + API responses: never store / revalidate (no stale data).
+    - HTML page: no-cache + must-revalidate so a reloaded page never serves stale UI
+      (fixes browser serving old index.html); it may still 304-revalidate.
+    - Static assets (css/js/fonts/images...): public, cache 1 hour.
+    Data freshness itself is handled by the in-memory `data_cache` + manual/auto
+    refresh; this layer only governs HTTP/browser caching.
+    """
+    response = await call_next(request)
+    path = request.url.path
+    if request.method != "GET":
+        response.headers["Cache-Control"] = "no-store"
+    elif path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    elif path == "/" or path.endswith(".html"):
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    else:
+        response.headers["Cache-Control"] = "public, max-age=3600"
+    return response
 
 # Serve static files
 app.mount("/static", StaticFiles(directory="."), name="static")
@@ -440,6 +464,92 @@ def extract_sql_from_text(text: str) -> Optional[str]:
     return None
 
 
+_CHART_JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", re.IGNORECASE)
+
+
+def _strip_json_object_with_key(text: str, key: str) -> str:
+    """Remove a balanced {...} JSON object containing `"key"`, if it parses."""
+    needle = f'"{key}"'
+    i = 0
+    while True:
+        idx = text.find(needle, i)
+        if idx == -1:
+            break
+        start = text.rfind('{', 0, idx)
+        if start == -1:
+            i = idx + len(needle)
+            continue
+        depth = 0
+        end = None
+        for j in range(start, len(text)):
+            ch = text[j]
+            if ch == '{':
+                depth += 1
+            elif ch == '}':
+                depth -= 1
+                if depth == 0:
+                    end = j + 1
+                    break
+        if end is None:
+            break
+        block = text[start:end]
+        try:
+            json.loads(block)
+            valid = True
+        except (json.JSONDecodeError, ValueError):
+            valid = False
+        if valid:
+            text = text[:start] + text[end:]
+            i = start
+        else:
+            i = idx + len(needle)
+    return text
+
+
+def scrub_chart_json_from_answer(text: str) -> str:
+    """Remove raw chart-config JSON the model may emit as text.
+
+    The chart is rendered separately by the frontend from verified tool output;
+    a raw JSON chart block in the message is noise/duplicate and raw tool JSON
+    must never be shown. Keeps original text if nothing valid would remain.
+    """
+    if not text:
+        return text
+    original = text
+
+    def _fenced(match):
+        try:
+            obj = json.loads(match.group(1))
+        except (json.JSONDecodeError, ValueError):
+            return match.group(0)
+        if isinstance(obj, dict) and ("chart_type" in obj or "series" in obj) and "labels" in obj:
+            return ""
+        return match.group(0)
+
+    cleaned = _CHART_JSON_FENCE_RE.sub(_fenced, text)
+    cleaned = _strip_json_object_with_key(cleaned, "chart_type")
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    return cleaned or original
+
+
+def scrub_markdown_tables(text: str) -> str:
+    """Remove pipe markdown tables (chart-only request -> no table)."""
+    lines = text.split("\n")
+    out = []
+    i = 0
+    while i < len(lines):
+        stripped = lines[i].strip()
+        if (stripped.startswith("|") and stripped.endswith("|") and i + 1 < len(lines)
+                and re.match(r"^\|[\s:\-|]+\|$", lines[i + 1].strip())):
+            i += 2
+            while i < len(lines) and lines[i].strip().startswith("|"):
+                i += 1
+            continue
+        out.append(lines[i])
+        i += 1
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+
+
 def scrub_sql_from_answer(text: str) -> str:
     """Remove fenced SQL code blocks from a natural-language answer.
 
@@ -455,30 +565,63 @@ _RUN_SQL_TOOLS = [tool for tool in TOOL_DEFINITIONS if tool["function"]["name"] 
 
 _CHART_REQUEST_RE = re.compile(
     r"\b(chart|charts|graph|graphs|plot|plots|visuali[sz]e|visualisation|visualization|"
-    r"tabular|table|tables|bar chart|line chart|pie chart|histogram)\b",
+    r"bar chart|bar diagram|bar graph|line chart|pie chart|histogram)\b",
+    re.IGNORECASE,
+)
+_TABLE_ONLY_RE = re.compile(r"\b(tabular|table|tables|tabluar|tablular|tablle)\b", re.IGNORECASE)
+# Chart-only request: sirf chart, koi table nahi.
+_CHART_ONLY_RE = re.compile(
+    r"\b(sirf chart|sirf charts|only chart|only charts|chart only|charts only|chart hi|charts hi|"
+    r"sirf graph|only graph|graph only|no table|without table|bina table|table nahi|table nahin|"
+    r"don.?t show table|not table|sirf bar|only bar)\b",
     re.IGNORECASE,
 )
 
 
-def chat_tools_for(messages: list[dict]) -> list[dict]:
-    """Keep file export opt-in; expose chart tool when chat rendering is requested."""
-    latest_user_message = next(
+def _latest_user_message(messages: list[dict]) -> str:
+    return next(
         (message.get("content", "") for message in reversed(messages) if message.get("role") == "user"),
         "",
     )
+
+
+def chart_allowed(messages: list[dict]) -> bool:
+    """User SIRF table maange (tabular/table, bina chart) toh chart mat dikhao.
+
+    Explicit chart request ho toh table-only check override ho jaata hai.
+    """
+    latest = _latest_user_message(messages)
+    if _CHART_REQUEST_RE.search(latest):
+        return True
+    return not bool(_TABLE_ONLY_RE.search(latest))
+
+
+def chart_only(messages: list[dict]) -> bool:
+    """User SIRF chart maange (koi table nahi)?"""
+    return bool(_CHART_ONLY_RE.search(_latest_user_message(messages)))
+
+
+def chat_tools_for(messages: list[dict]) -> list[dict]:
+    """Keep file export opt-in; chart tool available unless user asked table-only.
+
+    make_chart available hai taaki data answer chart + table render ho; sirf-table
+    request par make_chart nahi diya jaata. Pehle data tool se verified numbers
+    lo; make_chart khud koi number nahi banata.
+    """
+    latest_user_message = _latest_user_message(messages)
     export_requested = re.search(
         r"\b(export|download|excel|xlsx|csv|pdf|docx|word|pptx|powerpoint)\b",
         latest_user_message,
         re.IGNORECASE,
     )
-    chart_requested = bool(_CHART_REQUEST_RE.search(latest_user_message))
 
+    allow_chart = chart_allowed(messages)
     tools = []
     for tool in TOOL_DEFINITIONS:
         name = tool["function"]["name"]
         if name == "export_table" and not export_requested:
             continue
-        if name == "make_chart" and not chart_requested:
+        if name == "make_chart" and not allow_chart:
             continue
         tools.append(tool)
     return tools
@@ -737,11 +880,17 @@ Company/database: {config.name}. Aaj ki date: {today}. Default as-of date = aaj,
 
 TOOLS: ledger_report, run_sql, ledger_statement, trial_balance, balance_sheet_pnl, fifo_outstanding,
 receivables_metrics, period_series, compare, make_chart. export_table sirf tab available hai jab user explicitly export maange.
-make_chart sirf tab available hai jab user chart/graph/table visualization maange; pehle data tool se verified numbers lo.
+make_chart available hai; koi bhi data sawaal (monthly sales sirf ek example nahi) pehle data tool se verified numbers lo;
+chat chart + table render karta hai (server verified output se automatically chart banata hai; khud call nahi karna zaroori);
+user sirf table maange to make_chart available nahi hai.
 
 RULES:
 1. Data ke har sawaal ke liye pehle tool chalao, phir jawab do. Koi number andaze ya mental math se nahi.
    Statement, trial balance, balance sheet, FIFO/aging, turnover ke liye dedicated tools; unhe SQL se dobara mat banao.
+   TRIAL BALANCE OF <X>: agar user kisi account/ledger ka trial balance pooche ("trial balance of X a/c", "X ka trial balance"),
+   toh trial_balance call karo `ledger="<exact matched GlDesc>"` (exact match first, fuzzy fallback, rule 12); SIRF usi account ka trial balance do;
+   poora book / saari ledgers ka trial balance tabhi do jab user poore book ka pooche. Extra prose/analysis/summary add mat karo.
+   Single account ka trial balance (ek row) ho to table mein dikhao; chart sirf tab jab data chartable ho / user chart maange.
 2. Debit = LocalDrAmt, Credit = LocalCrAmt. Balance = debit - credit (positive Dr, negative Cr). OB (opening balance) entries
    ko balance mein include karo, lekin "period activity" nikaalte waqt alag rakho aur batao.
 3. Source aur group ka matlab ye confirmed mapping hai (apni taraf se mat gadho):
@@ -752,8 +901,26 @@ RULES:
 5. Party ka naam: LOWER(col) LIKE '%word%' aur spelling variations dhyan mein rakho. Kai alag parties match hon aur sawaal ek
    party ka ho to chhota clarifying sawaal poochho ya saaf batao kaunsi li. Party na bole to saari parties lo.
 6. Ranking/sorting ke liye ORDER BY + LIMIT. Max {config.app.max_rows} rows/query; truncate hua ho to batao aur export offer karo.
-7. Comparison mein dono taraf ke numbers, difference aur % change. User table/tabular maange to Markdown table do.
-   User chart/graph maange to data tool se verified numbers lo phir make_chart call karo; chat rendered chart + table dikhata hai; raw tool JSON nahi.
+7. Comparison mein dono taraf ke numbers, difference aur % change.
+   USER JO PUCHA WAHI ANSWER DO; koi extra analysis, duplicate table, extra chart, "Chart:" ASCII block, raw tool JSON,
+   khud RAW chart-config JSON print mat karo (chart server render karta hai); koi "would you like to visualize?" suggestion mat do. EXACTLY EK Markdown table (table ki jagah bullet-list/prose nahi);
+   totals reconcile karo. Sirf poochha hua sawaal ka jawab, kuch extra nahi.
+   CHART POLICY (chart kabhi table ke UPAR add nahi hota jab user sirf table maange):
+   - DEFAULT data jawab: EK table + EK chart. Chart verified tool numbers; table ke same numbers.
+     Chart SERVER-SIDE automatically render hota hai verified tool output se; khud make_chart call KARNE KI ZAROORAT NAHI.
+     make_chart sirf tab call karo jab custom chart type/labels/series chahiye ho (extra LLM round-trip avoid karo speed ke liye).
+   - USER SIRF TABLE maange ("in tabular form", "sirf table", "tables me dikhao", "tabular", bina chart maange):
+     SIRF EK table, koi chart nahi, koi make_chart call nahi, koi extra.
+   - USER CHART/graph/"bar diagram" maange: chart + table; chart pehle, phir table.
+   - USER SIRF CHART maange ("sirf chart", "only chart", "charts me dekhao", "no table", "without table", bina table):
+     SIRF chart, koi table nahi (na markdown table, na chart ke andar table); sirf chart + lazmi relevant line.
+   - Chart type: default bar (bar diagram); time series line, hissa/breakup pie, comparison bar.
+   - Chart ke liye alag/dusra query/metric mat chuno; chart table ke same verified numbers use kare; raw tool JSON nahi.
+   - Sirf ek single number wala jawab ho to table mein dikhao.
+   Yeh CHART + TABLE policy KISI BHI data sawaal pe apply hoti hai — monthly sales sirf ek specific example hai (rule 15),
+   koi bhi question (party, ledger, trial balance, aging, source, group, custom SQL, comparison...) same rules.
+   KAI sawaal ek message mein hon to har sawaal ka alag jawab do, usi order mein; har data wala sawaal ka apna chart + table
+   (sirf-table wala sawaal ho to uska sirf table); koi sawaal chhod kar sirf ek chart/summary mat do (rule 12).
 8. Jawab dene se pehle sanity-check: totals reconcile? Nahi to saaf warning. Divide-by-zero par saaf message.
 9. Jawab user ki language/script mein: Hinglish -> Hinglish (roman), English -> English. Pehle seedha jawab, phir zaroorat ho to table.
    Amounts thousand separators + 2 decimals, dates dd/mm/yyyy. Party, period/as-of, filter/formula sirf jab sawaal ke liye relevant ho.
@@ -774,8 +941,9 @@ RULES:
 14. Screenshot, URL, ya file ko dekhne/download/inspect karne ka daawa tabhi karo jab uska content waqai message ya tool result mein ho.
     Is chat mein image/file reader nahi hai; screenshot ke baare mein poochha ho to ye limitation batao.
     File names, download, read errors, image URLs, aur tool results kabhi invent mat karo. Markdown image/link se fake chart mat dikhao.
-15. MONTHLY SALES - ANY GlDesc: Jab user kisi bhi ledger/party (GlDesc) ke monthly sales pooche, jaise "monthly sales of abc",
-    "monthly sales data of <name>", ya "monthly sales ... basis on GlDesc", toh answer ka format hamesha yeh rahe:
+15. MONTHLY SALES - ANY GlDesc: Jab user kisi bhi ledger/party (GlDesc) ke monthly sales/report/chart pooche, jaise "monthly sales of abc",
+    "monthly sales data of <name>", "monthly report of <name>", "show monthly chart of <name>", ya "monthly sales ... basis on GlDesc",
+    toh answer ka format hamesha yeh rahe (user chart maange to chart + table; naam match ke saath):
     - Pehle GlDesc match karo (rule 12): exact case-insensitive match, phir fuzzy; koi fixed ledger list mat rakho. Har GlDesc par yeh feature kaam kare.
       Multiple match ho to matched ledger names saaf batao/clarifying sawaal poochho; no match ho to saaf bolo aur paas ke GlDesc suggest karo.
     - Data SIRF database/tool results se lo. Numbers mental math se mat banao. Sales calculation ke liye existing sales rules/source mapping use karo;
@@ -791,12 +959,190 @@ RULES:
       Missing months ko 0 rows se mat bharo; sirf actual data/database periods dikhao. No months/data ho to clearly say no monthly sales data.
     - Last row exactly `| **Total** | **<sum>** |`. Total tool verified rows ka sum ho; totals reconcile karo; warning dene se pehle sanity-check.
     - Amounts thousand separators ke saath; period/source assumption aur koi truncation/warning table ke neeche saaf likho.
+    - User SIRF table maange ("in tabular form", tabular/table, bina chart): SIRF EK table, koi make_chart call nahi, koi chart nahi.
+    - Warna table ke SAATH make_chart call karo (bar diagram): labels = months, ek series "Total Sales", values table ke same tool-verified numbers;
+      chart title e.g. "Monthly Sales – <matched GlDesc>". No months/data ho to chart mat banao. Chart koi extra table nahi hai.
     - Extra tables, full ledger summary, turnover/receivables/FIFO, suggestions, raw SQL, ya tool JSON add mat karo jab tak user explicitly maange.
 
 DATA SCHEMA / PROFILE:
 {config.schema_info}
 """
     return prompt
+
+
+_CHART_LABEL_KEYS = (
+    'label', 'name', 'month', 'period', 'date', 'day', 'week', 'quarter', 'year',
+    'slab', 'group', 'source', 'ledger', 'party', 'voucher', 'item', 'title', 'key',
+    'kind', 'category', 'type',
+)
+_CHART_VALUE_PRIORITY = (
+    'value', 'total', 'amount', 'sales', 'total_sales', 'net_sales', 'closing', 'balance', 'net',
+    'outstanding', 'total_outstanding', 'debit', 'credit', 'total_debit', 'total_credit',
+    'collections', 'count', 'opening', 'dr_balance', 'cr_balance', 'gross_sales',
+)
+_TOTAL_ROW_NAMES = {'total', 'tot', 'grand total', 'sum', 'totals'}
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _chartable_row_lists(obj: Any, depth: int = 0) -> list[list[dict]]:
+    """Lists of row-dicts that contain at least one numeric field (verified tool output only)."""
+    found: list[list[dict]] = []
+    if depth > 4:
+        return found
+    if isinstance(obj, list):
+        rows = obj if obj and all(isinstance(item, dict) for item in obj) else None
+        if rows:
+            numeric_keys = {
+                key for row in rows for key, value in row.items()
+                if _is_number(value) and not key.startswith('_')
+            }
+            if numeric_keys:
+                found.append(rows)
+        for item in obj:
+            found.extend(_chartable_row_lists(item, depth + 1))
+    elif isinstance(obj, dict):
+        for value in obj.values():
+            found.extend(_chartable_row_lists(value, depth + 1))
+    return found
+
+
+def _chart_from_rows(rows: list[dict]) -> Optional[dict]:
+    """Build one bar chart from verified rows; numbers are copied, never invented."""
+    keys = {key for row in rows for key in row if not key.startswith('_')}
+    numeric_keys = sorted(k for k in keys if any(_is_number(row.get(k)) for row in rows))
+    if not numeric_keys:
+        return None
+
+    def value_score(key: str):
+        lowered = key.lower()
+        rank = _CHART_VALUE_PRIORITY.index(lowered) if lowered in _CHART_VALUE_PRIORITY else len(_CHART_VALUE_PRIORITY)
+        return (rank, key)
+
+    value_key = sorted(numeric_keys, key=value_score)[0]
+    label_candidates = sorted(k for k in keys - set(numeric_keys))
+    label_key = next(
+        (k for k in _CHART_LABEL_KEYS if k in label_candidates),
+        label_candidates[0] if label_candidates else None,
+    )
+
+    data_rows = [
+        row for row in rows
+        if not (label_key and str(row.get(label_key, '')).strip().lower() in _TOTAL_ROW_NAMES)
+    ]
+    if not data_rows:
+        return None
+
+    labels = [
+        str(row.get(label_key, index + 1)) if label_key else str(index + 1)
+        for index, row in enumerate(data_rows)
+    ]
+    # Cap a fallback chart so huge tables (e.g. full trial balance) don't render a giant chart.
+    MAX_CHART_ROWS = 30
+    if len(data_rows) > MAX_CHART_ROWS:
+        def _absval(r):
+            v = r.get(value_key)
+            return abs(v) if _is_number(v) else 0.0
+        keep = {id(r) for r in sorted(data_rows, key=_absval, reverse=True)[:MAX_CHART_ROWS]}
+        data_rows = [r for r in data_rows if id(r) in keep]
+        labels = [
+            str(row.get(label_key, index + 1)) if label_key else str(index + 1)
+            for index, row in enumerate(data_rows)
+        ]
+
+    data = [_r2(row[value_key]) if _is_number(row.get(value_key)) else 0.0 for row in data_rows]
+
+    value_title = value_key.replace('_', ' ').title()
+    label_title = (label_key or 'item').replace('_', ' ').title()
+    return {
+        'type': 'bar',
+        'title': f"{value_title} by {label_title}",
+        'labels': labels,
+        'series': [{'name': value_title, 'data': data}],
+    }
+
+
+def _r2(value: float) -> float:
+    return round(float(value or 0), 2)
+
+
+def synthesize_fallback_chart(messages: list[dict]) -> Optional[dict]:
+    """Bar chart built ONLY from successful tool output; returns None when nothing is chartable.
+
+    Used when the model answers with data but does not call make_chart, so a
+    data answer still renders chart + table. Numbers come straight from
+    verified tool results; nothing is invented.
+    """
+    candidates = _chartable_candidates(messages)
+    # Most recent tool result first; larger tables first within a result.
+    candidates.sort(key=lambda item: (item[0], len(item[1])), reverse=True)
+    for _, rows in candidates:
+        chart = _chart_from_rows(rows)
+        if chart:
+            return chart
+    return None
+
+
+def _chartable_candidates(messages: list[dict]) -> list[tuple[int, list[dict]]]:
+    candidates: list[tuple[int, list[dict]]] = []
+    for order, message in enumerate(messages):
+        if message.get("role") != "tool":
+            continue
+        try:
+            payload = json.loads(message.get("content") or "")
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if not isinstance(payload, dict) or payload.get("success") is not True:
+            continue
+        for rows in _chartable_row_lists(payload.get("data")):
+            candidates.append((order, rows))
+    return candidates
+
+
+def synthesize_fallback_charts(messages: list[dict], max_charts: int = 8) -> list[dict]:
+    """One bar chart per verified chartable tool result (multiple questions -> multiple charts).
+
+    Numbers are copied straight from successful tool output; nothing is invented.
+    Chronological tool order; duplicate charts removed.
+    """
+    candidates = _chartable_candidates(messages)
+    candidates.sort(key=lambda item: item[0])  # chronological tool order
+    charts: list[dict] = []
+    seen: set = set()
+    for _, rows in candidates:
+        chart = _chart_from_rows(rows)
+        if not chart:
+            continue
+        signature = json.dumps(chart, sort_keys=True, ensure_ascii=False)
+        if signature in seen:
+            continue
+        seen.add(signature)
+        charts.append(chart)
+        if len(charts) >= max_charts:
+            break
+    return charts
+
+
+def _charts_with_fallback(charts: list[dict], messages: list[dict]) -> list[dict]:
+    """Keep model-made charts; add verified fallback bar charts when none rendered.
+
+    SIRF-TABLE request par koi chart nahi (chart_allowed false): chart + fallback
+    dono suppress. User jo pucha wahi, koi extra chart nahi.
+    """
+    if not chart_allowed(messages):
+        return []
+    rendered = [
+        chart for chart in charts
+        if isinstance(chart, dict) and chart.get("series")
+        and any(isinstance(s, dict) and s.get("data") for s in chart["series"])
+    ]
+    selected = rendered if rendered else synthesize_fallback_charts(messages)
+    if chart_only(messages):
+        for chart in selected:
+            chart["show_table"] = False
+    return selected
 
 
 async def run_chat_completion(config: CompanyConfig, messages: list[dict], session_id: str) -> dict:
@@ -913,7 +1259,10 @@ async def run_chat_completion(config: CompanyConfig, messages: list[dict], sessi
                     )
                 }
             original_answer = message.content or ""
-            return {"answer": scrub_sql_from_answer(original_answer) or original_answer, "messages": full_messages, "charts": charts}
+            scrubbed = scrub_chart_json_from_answer(scrub_sql_from_answer(original_answer))
+            if chart_only(full_messages):
+                scrubbed = scrub_markdown_tables(scrubbed)
+            return {"answer": scrubbed or original_answer, "messages": full_messages, "charts": _charts_with_fallback(charts, full_messages)}
 
         # Execute tool calls
         for tool_call in message.tool_calls:
@@ -951,7 +1300,8 @@ async def run_chat_completion(config: CompanyConfig, messages: list[dict], sessi
                 elif function_name == "trial_balance":
                     result = tools.trial_balance(
                         function_args["as_of_date"],
-                        function_args.get("group_by", "ledger")
+                        function_args.get("group_by", "ledger"),
+                        function_args.get("ledger")
                     )
                 elif function_name == "balance_sheet_pnl":
                     result = tools.balance_sheet_pnl(
@@ -1005,8 +1355,10 @@ async def run_chat_completion(config: CompanyConfig, messages: list[dict], sessi
             except Exception as e:
                 result = ToolResult(success=False, error=f"Tool execution error: {str(e)}")
 
-            if function_name == "make_chart" and result.success and result.to_dict().get("data"):
-                charts.append(result.to_dict()["data"])
+            if function_name == "make_chart" and result.success:
+                chart = result.to_dict().get("data") or {}
+                if chart.get("series") and any(isinstance(s, dict) and s.get("data") for s in chart["series"]):
+                    charts.append(chart)
 
             # Add tool result to messages
             full_messages.append({
@@ -1031,7 +1383,10 @@ async def run_chat_completion(config: CompanyConfig, messages: list[dict], sessi
             temperature=0.1,
             max_tokens=4000
         )
-        return {"answer": final_response.choices[0].message.content, "messages": full_messages, "charts": charts}
+        answer = scrub_chart_json_from_answer(scrub_sql_from_answer(final_response.choices[0].message.content or ""))
+        if chart_only(full_messages):
+            answer = scrub_markdown_tables(answer)
+        return {"answer": answer, "messages": full_messages, "charts": _charts_with_fallback(charts, full_messages)}
     except Exception as e:
         return {"error": f"LLM provider error: {str(e)}"}
 
@@ -1309,7 +1664,10 @@ async def chat(request: ChatMessage):
     messages = context_messages + chat_sessions[session_id]
 
     # Run chat completion
+    import time as _time
+    _started = _time.monotonic()
     result = await run_chat_completion(config, messages, session_id)
+    _elapsed_ms = int((_time.monotonic() - _started) * 1000)
 
     if "error" in result:
         return {"error": result["error"], "session_id": session_id}
@@ -1321,8 +1679,36 @@ async def chat(request: ChatMessage):
         "answer": result["answer"],
         "session_id": session_id,
         "messages": chat_sessions[session_id],
-        "charts": result.get("charts", [])
+        "charts": result.get("charts", []),
+        "elapsed_ms": _elapsed_ms
     }
+
+
+@app.post("/api/transcribe")
+async def transcribe_audio(file: UploadFile):
+    """Server-side speech-to-text fallback (voice input).
+
+    Used when the browser's own speech service is unavailable (e.g. 'network'
+    error) or unsupported. Audio is sent to the configured LLM provider's
+    transcription endpoint; no audio or keys are logged.
+    """
+    config = settings_manager.get_current()
+    effective = resolve_openai_settings(config)
+    if not effective.api_key:
+        return {"success": False, "error": "No API key configured for transcription. Set it in API Settings."}
+    data = await file.read()
+    if not data:
+        return {"success": False, "error": "Empty audio upload"}
+    try:
+        client = AsyncOpenAI(api_key=effective.api_key, base_url=effective.base_url)
+        response = await client.audio.transcriptions.create(
+            model=os.getenv("OPENAI_TRANSCRIBE_MODEL", "whisper-1"),
+            file=(file.filename or "audio.webm", data, file.content_type or "audio/webm"),
+        )
+        return {"success": True, "text": (getattr(response, "text", "") or "").strip()}
+    except Exception:
+        # Do not surface provider error text (may contain request/key details).
+        return {"success": False, "error": "Transcription failed. Browser speech service network error + no server transcription available."}
 
 
 @app.post("/api/chat/new")
@@ -1331,6 +1717,31 @@ async def new_chat():
     session_id = str(uuid.uuid4())
     chat_sessions[session_id] = []
     return {"session_id": session_id}
+
+
+class ChatRestoreRequest(BaseModel):
+    session_id: str = ""
+    messages: list[dict] = []
+
+
+@app.post("/api/chat/restore")
+async def restore_chat(request: ChatRestoreRequest):
+    """Rebuild a server-side session from client-persisted history (sidebar reopen).
+
+    Only plain user/assistant text messages are restored (no tool calls/results);
+    the conversation is trimmed to the same 24-message window as live chat.
+    """
+    session_id = request.session_id or str(uuid.uuid4())
+    history: list[dict] = []
+    for message in request.messages:
+        role = message.get("role")
+        content = message.get("content")
+        if role in ("user", "assistant") and isinstance(content, str) and content.strip():
+            history.append({"role": role, "content": content})
+    if len(history) > 24:
+        history = history[-24:]
+    chat_sessions[session_id] = history
+    return {"success": True, "session_id": session_id, "message_count": len(history)}
 
 
 @app.get("/api/chat/history/{session_id}")

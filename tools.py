@@ -476,19 +476,36 @@ class DataTools:
 
     # ---------------- trial balance ----------------
 
-    def trial_balance(self, as_of_date: str, group_by: str = 'ledger') -> ToolResult:
+    def trial_balance(self, as_of_date: str, group_by: str = 'ledger', ledger: Optional[str] = None) -> ToolResult:
         as_of_date = _iso(as_of_date)
         if group_by not in ('ledger', 'group', 'category'):
             group_by = 'ledger'
         col = {'ledger': 'GlDesc', 'group': 'GrpDesc', 'category': 'Catagory'}[group_by]
+
+        # Optional single-account filter ("trial balance of <ledger>"): exact match first, fuzzy fallback.
+        ledger_filter_sql = ""
+        ledger_params: list = []
+        filtered_single = False
+        if ledger and str(ledger).strip():
+            if col == 'GlDesc':
+                matched, err = self._resolve_ledger(str(ledger).strip())
+                if err:
+                    return err
+                ledger_filter_sql = " AND GlDesc = ?"
+                ledger_params.append(matched)
+                filtered_single = True
+            else:
+                ledger_filter_sql = f" AND {col} = ?"
+                ledger_params.append(str(ledger).strip())
+                filtered_single = True
 
         res = self.executor.execute(f"""
             SELECT {col} AS name,
                 COALESCE(SUM(CASE WHEN UPPER(TRIM(Source))='OB' THEN LocalDrAmt - LocalCrAmt ELSE 0 END),0) AS opening,
                 COALESCE(SUM(CASE WHEN UPPER(TRIM(Source))<>'OB' THEN LocalDrAmt ELSE 0 END),0) AS period_dr,
                 COALESCE(SUM(CASE WHEN UPPER(TRIM(Source))<>'OB' THEN LocalCrAmt ELSE 0 END),0) AS period_cr
-            FROM data WHERE VDate_iso <= ? GROUP BY {col} ORDER BY {col}
-        """, (as_of_date,), max_rows=BIG)
+            FROM data WHERE VDate_iso <= ?{ledger_filter_sql} GROUP BY {col} ORDER BY {col}
+        """, tuple([as_of_date] + ledger_params), max_rows=BIG)
         if not res.success:
             return res
 
@@ -518,8 +535,10 @@ class DataTools:
         return ToolResult(success=True, data={
             'as_of': as_of_date, 'group_by': group_by,
             'rows': shown + [totals], 'rows_total_count': len(rows), 'rows_truncated': truncated,
-            'balanced': abs(total_dr - total_cr) < 1.0,
-            'difference': _r2(total_dr - total_cr),
+            # 'balanced' checks the WHOLE book reconciles; not meaningful for a single filtered account.
+            'balanced': None if filtered_single else abs(total_dr - total_cr) < 1.0,
+            'difference': None if filtered_single else _r2(total_dr - total_cr),
+            'scope': 'single account' if filtered_single else 'full book',
         })
 
     # ---------------- balance sheet / P&L ----------------
@@ -1173,10 +1192,11 @@ TOOL_DEFINITIONS = [
             "required": ["ledger", "from_date", "to_date"], "additionalProperties": False}}},
     {"type": "function", "function": {
         "name": "trial_balance",
-        "description": "Trial balance as of a date, grouped by ledger, group, or category.",
+        "description": "Trial balance (opening + period debit/credit + closing Dr/Cr) as of a date, grouped by ledger, group, or category. Optional `ledger` filters to ONE account (e.g. 'trial balance of X a/c'); omit for full book.",
         "parameters": {"type": "object", "properties": {
             "as_of_date": {"type": "string", "description": "As of date (YYYY-MM-DD)"},
-            "group_by": {"type": "string", "enum": ["ledger", "group", "category"], "description": "Grouping level"}},
+            "group_by": {"type": "string", "enum": ["ledger", "group", "category"], "description": "Grouping level"},
+            "ledger": {"type": "string", "description": "Optional single account name (GlDesc, e.g. 'NRB Margin Hold Himalayan Bank a/c') to restrict to one account"}},
             "required": ["as_of_date"], "additionalProperties": False}}},
     {"type": "function", "function": {
         "name": "balance_sheet_pnl",
