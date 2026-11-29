@@ -120,7 +120,7 @@ def test_default_still_chart_plus_table():
 
 # ---------------- end-to-end ----------------
 
-def _mock_client_with_data(answer_text, rows):
+def _mock_client_with_data(answer_text):
     """Model first calls run_sql (verified data), then answers `answer_text`."""
     tool_call = SimpleNamespace(
         id="call-1",
@@ -141,7 +141,7 @@ def _mock_client_with_data(answer_text, rows):
         SimpleNamespace(choices=[SimpleNamespace(message=tool_message)]),
         SimpleNamespace(choices=[SimpleNamespace(message=final_message)]),
     ])
-    return client, rows
+    return client
 
 
 def _patch_data_tools(monkeypatch, config, rows):
@@ -155,7 +155,7 @@ async def test_e2e_table_only_request_returns_no_charts(monkeypatch):
     config = CompanyConfig(id="test", name="Test Company")
     rows = [{"month": "2025-08", "total": 113.0}]
     answer = "| Month | Total Sales |\n|---|---|\n| August 2025 | 113.00 |"
-    client, _ = _mock_client_with_data(answer, rows)
+    client = _mock_client_with_data(answer)
     monkeypatch.setattr(app, "AsyncOpenAI", MagicMock(return_value=client))
     _patch_data_tools(monkeypatch, config, rows)
 
@@ -171,7 +171,7 @@ async def test_e2e_chart_request_returns_chart_without_table(monkeypatch):
     config = CompanyConfig(id="test", name="Test Company")
     rows = [{"month": "2025-08", "total": 113.0}]
     answer = "Here:\n\n| Month | Total |\n|---|---|\n| August 2025 | 113.0 |\n\nsee chart"
-    client, _ = _mock_client_with_data(answer, rows)
+    client = _mock_client_with_data(answer)
     monkeypatch.setattr(app, "AsyncOpenAI", MagicMock(return_value=client))
     _patch_data_tools(monkeypatch, config, rows)
 
@@ -225,7 +225,7 @@ async def test_e2e_tabular_form_model_prose_becomes_table_only(monkeypatch):
     config = CompanyConfig(id="test", name="Test Company")
     rows = [{"month": "August 2025", "total": 25599.02}]
     answer = "The time series shows:\n\nAugust 2025: 25,599.02\n\nNo other activity."
-    client, _ = _mock_client_with_data(answer, rows)
+    client = _mock_client_with_data(answer)
     monkeypatch.setattr(app, "AsyncOpenAI", MagicMock(return_value=client))
     _patch_data_tools(monkeypatch, config, rows)
 

@@ -584,11 +584,6 @@ def extract_markdown_tables(text: str) -> list[str]:
     return tables
 
 
-def scrub_non_tables(text: str) -> str:
-    """Keep ONLY markdown tables (table-only request -> nothing else)."""
-    return "\n\n".join(extract_markdown_tables(text)).strip()
-
-
 def _md_cell(value: Any) -> str:
     if value is None:
         return ""
