@@ -660,7 +660,7 @@ _CHART_REQUEST_RE = re.compile(
     re.IGNORECASE,
 )
 _TABLE_ONLY_RE = re.compile(r"\b(tabular|table|tables|tabluar|tablular|tablle)\b", re.IGNORECASE)
-# Chart-only request: sirf chart, koi table nahi.
+# Chart-only request: only chart, no table.
 _CHART_ONLY_RE = re.compile(
     r"\b(sirf chart|sirf charts|only chart|only charts|chart only|charts only|chart hi|charts hi|"
     r"sirf graph|only graph|graph only|no table|without table|bina table|table nahi|table nahin|"
@@ -669,7 +669,7 @@ _CHART_ONLY_RE = re.compile(
 )
 
 # A chart word inside a NEGATED phrase ("not in graph or charts", "no chart",
-# "without charts", "koi chart nahi"...) is NOT a chart request.
+# "without charts", "no chart", ...) is NOT a chart request.
 _NEGATED_CHART_PHRASE_RE = re.compile(
     r"\b(?:"
     r"not\s+in\s+(?:a\s+|any\s+)?(?:chart|charts|graph|graphs|plot|plots)"
@@ -733,7 +733,7 @@ def _explicit_both(text: str) -> bool:
 
 
 def table_only(messages: list[dict]) -> bool:
-    """User SIRF table maange (koi chart nahi)?"""
+    """User wants ONLY a table (no chart)?"""
     latest = _latest_user_message(messages)
     if _explicit_both(latest):
         return False
@@ -744,9 +744,9 @@ def table_only(messages: list[dict]) -> bool:
 
 
 def chart_allowed(messages: list[dict]) -> bool:
-    """Chart render kar sakte hain? SIRF table / no-chart request par NAHI.
+    """Can a chart be rendered? NOT for table-only / no-chart requests.
 
-    Explicit chart request ho toh chart allowed; table-only request par blocked.
+    An explicit chart request allows a chart; a table-only request blocks it.
     """
     latest = _latest_user_message(messages)
     if table_only(messages):
@@ -761,7 +761,7 @@ def chart_allowed(messages: list[dict]) -> bool:
 
 
 def chart_only(messages: list[dict]) -> bool:
-    """User SIRF chart maange (koi table nahi)?
+    """User wants ONLY a chart (no table)?
 
     Plain chart/graph request ('show in charts', 'show in graph') => chart only,
     UNLESS user explicitly asks for both chart and table.
@@ -780,9 +780,9 @@ def chart_only(messages: list[dict]) -> bool:
 def chat_tools_for(messages: list[dict]) -> list[dict]:
     """Keep file export opt-in; chart tool available unless user asked table-only.
 
-    make_chart available hai taaki data answer chart + table render ho; sirf-table
-    request par make_chart nahi diya jaata. Pehle data tool se verified numbers
-    lo; make_chart khud koi number nahi banata.
+    `make_chart` is available so data answers can render chart + table; on a
+    table-only request `make_chart` is not offered. First get verified numbers
+    from a data tool; `make_chart` itself never invents numbers.
     """
     latest_user_message = _latest_user_message(messages)
     export_requested = re.search(
@@ -1307,8 +1307,8 @@ def synthesize_fallback_charts(messages: list[dict], max_charts: int = 8) -> lis
 def _charts_with_fallback(charts: list[dict], messages: list[dict]) -> list[dict]:
     """Keep model-made charts; add verified fallback bar charts when none rendered.
 
-    SIRF-TABLE request par koi chart nahi (chart_allowed false): chart + fallback
-    dono suppress. User jo pucha wahi, koi extra chart nahi.
+    Table-only request -> no chart (chart_allowed false): model chart + fallback
+    both suppressed. Nothing extra beyond what was asked.
     """
     if not chart_allowed(messages):
         return []
