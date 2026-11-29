@@ -146,6 +146,8 @@ class TestSQLiteExecutorAuthorizer:
     def test_authorizer_blocks_write(self):
         """Test that authorizer returns SQLITE_DENY for write operations."""
         conn = sqlite3.connect(':memory:')
+        conn.execute('CREATE TABLE test (id INTEGER, val TEXT)')
+        conn.commit()
 
         # Track authorizer calls
         auth_calls = []
@@ -162,9 +164,10 @@ class TestSQLiteExecutorAuthorizer:
 
         conn.set_authorizer(authorizer)
         cursor = conn.cursor()
-        cursor.execute('CREATE TABLE test (id INTEGER, val TEXT)')
-        cursor.execute('INSERT INTO test VALUES (1, "a")')
-        conn.commit()
+
+        # authorizer denies CREATE TABLE / INSERT; reads allowed
+        with pytest.raises(sqlite3.DatabaseError):
+            cursor.execute('CREATE TABLE other (id INTEGER)')
 
         # Try insert - should fail
         with pytest.raises(sqlite3.DatabaseError):
@@ -173,7 +176,7 @@ class TestSQLiteExecutorAuthorizer:
         # Try select - should work
         cursor.execute('SELECT * FROM test')
         rows = cursor.fetchall()
-        assert len(rows) == 1
+        assert len(rows) == 0
 
         conn.close()
 

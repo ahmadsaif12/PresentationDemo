@@ -4,9 +4,10 @@ semantic mappings for source codes and group descriptions.
 """
 
 import json
+import math
 import re
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, date
 from typing import Any
 import sqlite3
 
@@ -21,8 +22,8 @@ def detect_column_type(values: list[Any]) -> str:
     numeric_count = 0
     for v in non_null[:100]:
         try:
-            float(str(v).replace(',', ''))
-            numeric_count += 1
+            if math.isfinite(float(str(v).replace(',', ''))):
+                numeric_count += 1
         except (ValueError, TypeError):
             pass
 
@@ -48,16 +49,29 @@ def detect_column_type(values: list[Any]) -> str:
 
 
 def parse_amount(value: Any) -> float:
-    """Parse amount string to float, handling commas and various formats."""
+    """Parse amount to a finite float; missing/null/invalid -> 0.0.
+
+    Handles numeric strings with thousands separators (incl. Indian `1,00,000`)
+    and surrounding spaces. Rejects NaN/Infinity and booleans so they cannot
+    corrupt downstream accounting sums.
+    """
     if value is None:
         return 0.0
-    if isinstance(value, (int, float)):
-        return float(value)
-    s = str(value).strip().replace(',', '').replace(' ', '')
-    try:
-        return float(s)
-    except (ValueError, TypeError):
+    if isinstance(value, bool):
         return 0.0
+    if isinstance(value, (int, float)):
+        result = float(value)
+    else:
+        s = str(value).strip().replace(',', '').replace(' ', '')
+        if not s:
+            return 0.0
+        try:
+            result = float(s)
+        except (ValueError, TypeError):
+            return 0.0
+    if math.isnan(result) or math.isinf(result):
+        return 0.0
+    return result
 
 
 def parse_date(value: Any) -> str | None:
@@ -68,24 +82,33 @@ def parse_date(value: Any) -> str | None:
     if not s:
         return None
 
+    candidate = None
     # Try dd/mm/yyyy
     match = re.match(r'^(\d{2})[/-](\d{2})[/-](\d{4})$', s)
     if match:
         d, m, y = match.groups()
-        return f"{y}-{m}-{d}"
+        candidate = f"{y}-{m}-{d}"
+    else:
+        # Try yyyy-mm-dd
+        match = re.match(r'^(\d{4})-(\d{2})-(\d{2})$', s)
+        if match:
+            candidate = s
+        else:
+            # Try dd-mm-yyyy
+            match = re.match(r'^(\d{2})-(\d{2})-(\d{4})$', s)
+            if match:
+                d, m, y = match.groups()
+                candidate = f"{y}-{m}-{d}"
 
-    # Try yyyy-mm-dd
-    match = re.match(r'^(\d{4})-(\d{2})-(\d{2})$', s)
-    if match:
-        return s
-
-    # Try dd-mm-yyyy
-    match = re.match(r'^(\d{2})-(\d{2})-(\d{4})$', s)
-    if match:
-        d, m, y = match.groups()
-        return f"{y}-{m}-{d}"
-
-    return None
+    if candidate is None:
+        return None
+    # Validate a real calendar date so invalid dates (e.g. 31/02, month 13)
+    # are not stored in VDate_iso (SQLite would silently roll them over).
+    try:
+        datetime.strptime(candidate, '%Y-%m-%d')
+    except ValueError:
+        return None
+    return candidate
 
 
 def profile_records(records: list[dict]) -> dict:
@@ -115,6 +138,10 @@ def profile_records(records: list[dict]) -> dict:
         null_count = len(values) - len(non_null)
 
         col_type = detect_column_type(non_null)
+        # Voucher number (VNo) is an identifier, never a numeric quantity:
+        # keep text to preserve leading zeros and enable exact voucher matching.
+        if col == 'VNo':
+            col_type = 'text'
 
         col_profile = {
             'type': col_type,
@@ -469,7 +496,7 @@ def insert_records(conn: sqlite3.Connection, records: list[dict], profile: dict)
         # Derived columns
         vdate = rec.get('VDate', rec.get('Date', ''))
         vdate_iso = parse_date(vdate)
-        values.append(vdate_iso)
+        values.append(vdate_iso if vdate_iso else None)
 
         dr = parse_amount(rec.get('LocalDrAmt', rec.get('DrAmt', 0)))
         cr = parse_amount(rec.get('LocalCrAmt', rec.get('CrAmt', 0)))
@@ -490,6 +517,10 @@ def insert_records(conn: sqlite3.Connection, records: list[dict], profile: dict)
         else:
             values.extend([None, None, None, None])
 
+        # Insert EVERY record from the API. Exact-duplicate rows can be legitimate
+        # separate transactions; dropping them would lose data and break totals.
+        # (Voucher-level de-duplication happens at analysis time on
+        #  (VNo, VDate, Source, ...) keys, never by silently removing rows.)
         cursor.execute(insert_sql, values)
         count += 1
 

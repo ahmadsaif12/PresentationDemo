@@ -66,7 +66,8 @@ class TestNestedJson:
         profile = profile_records(records)
 
         assert profile["columns"]["Amount"]["null_count"] == 2
-        assert profile["columns"]["Note"]["null_count"] == 2
+        # Note has one explicit null (no empty string); only Amount has a '' + null
+        assert profile["columns"]["Note"]["null_count"] == 1
         assert profile["columns"]["Amount"]["type"] == "number"  # Only non-null values counted
 
     def test_various_date_formats(self):
