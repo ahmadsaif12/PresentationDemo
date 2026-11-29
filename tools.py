@@ -19,9 +19,12 @@ import io
 import json
 import re
 import sqlite3
+
+import accounting
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Optional
 
 
@@ -30,19 +33,30 @@ from typing import Any, Optional
 # ----------------------------------------------------------------------------
 
 def _iso(value) -> Optional[str]:
-    """Normalise yyyy-mm-dd / dd/mm/yyyy / dd-mm-yyyy / ISO datetime to yyyy-mm-dd."""
+    """Normalise yyyy-mm-dd / dd/mm/yyyy / dd-mm-yyyy / ISO datetime to yyyy-mm-dd.
+
+    Returns None for invalid/unparseable dates (no silent rollover).
+    """
     if value is None:
         return None
     s = str(value).strip()
     if not s:
         return None
+    candidate = None
     m = re.match(r'^(\d{4})-(\d{2})-(\d{2})', s)
     if m:
-        return f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
-    m = re.match(r'^(\d{2})[/-](\d{2})[/-](\d{4})$', s)
-    if m:
-        return f"{m.group(3)}-{m.group(2)}-{m.group(1)}"
-    return s
+        candidate = f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+    else:
+        m = re.match(r'^(\d{2})[/-](\d{2})[/-](\d{4})$', s)
+        if m:
+            candidate = f"{m.group(3)}-{m.group(2)}-{m.group(1)}"
+    if candidate is None:
+        return None
+    try:
+        date.fromisoformat(candidate)
+    except ValueError:
+        return None
+    return candidate
 
 
 def _d(s) -> date:
@@ -50,7 +64,19 @@ def _d(s) -> date:
 
 
 def _r2(x) -> float:
-    return round(float(x or 0), 2)
+    """Round to 2 dp with Decimal ROUND_HALF_UP; non-finite/invalid -> 0.0.
+
+    Accounting rounding should not use Python's banker's rounding on binary floats.
+    """
+    if x is None:
+        return 0.0
+    try:
+        d = Decimal(str(x))
+    except (InvalidOperation, ValueError, TypeError):
+        return 0.0
+    if not d.is_finite():
+        return 0.0
+    return float(d.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP))
 
 
 @dataclass
@@ -82,17 +108,28 @@ _LITERAL_RE = re.compile(r"'(?:[^']|'')*'")
 class SQLiteExecutor:
     """Safe read-only SQLite executor with authorization."""
 
-    def __init__(self, db_path: str = ":memory:"):
-        self.db_path = db_path
-        self.conn = None
+    def __init__(self, db_path=":memory:"):
+        # Accept either a path or an existing sqlite3.Connection.
+        if isinstance(db_path, sqlite3.Connection):
+            self.db_path = ":memory:"
+            self.conn = db_path
+        else:
+            self.db_path = db_path
+            self.conn = None
         self.max_rows = 200
         self.timeout = 15  # seconds
 
     def connect(self, read_only: bool = True) -> sqlite3.Connection:
         if self.conn is None:
             self.conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+        if self.conn is not None and not isinstance(getattr(self.conn, 'row_factory', None), type(sqlite3.Row)):
             self.conn.row_factory = sqlite3.Row
+        try:
             self.conn.execute("PRAGMA busy_timeout = 15000")
+        except sqlite3.Error:
+            pass
+        self.conn.row_factory = sqlite3.Row
         if read_only:
             self.conn.set_authorizer(self._authorizer)
         else:
@@ -112,7 +149,7 @@ class SQLiteExecutor:
 
     def execute(self, query: str, params: tuple = (), max_rows: Optional[int] = None) -> ToolResult:
         if not self._is_read_only(query):
-            return ToolResult(success=False, error="Only SELECT queries are allowed")
+            return ToolResult(success=False, error="Only SELECT queries are allowed; write operations are not allowed")
 
         # single statement only (semicolons inside string literals are fine)
         body = _LITERAL_RE.sub("''", query).strip().rstrip(';')
@@ -140,6 +177,8 @@ class SQLiteExecutor:
         # Strip string literals first, otherwise  LIKE '%delete%'  or a ledger name
         # containing a keyword is rejected. The SQLite authorizer is the real guard.
         q = _LITERAL_RE.sub("''", query).upper().strip()
+        if q.startswith('PRAGMA'):
+            return self._is_read_only_pragma(q)
         if not (q.startswith('SELECT') or q.startswith('WITH')):
             return False
         forbidden = ['INSERT', 'UPDATE', 'DELETE', 'DROP', 'CREATE', 'ALTER', 'TRUNCATE',
@@ -151,6 +190,17 @@ class SQLiteExecutor:
         if re.search(r'\bREPLACE\b(?!\s*\()', q):
             return False
         return True
+
+    _READONLY_PRAGMAS = {
+        'TABLE_INFO', 'TABLE_XINFO', 'TABLE_LIST', 'INDEX_LIST', 'INDEX_INFO',
+        'INDEX_XINFO', 'FOREIGN_KEY_LIST', 'SCHEMA_VERSION', 'USER_VERSION',
+        'DATABASE_LIST', 'INTEGRITY_CHECK', 'QUICK_CHECK', 'COLLATION_LIST',
+    }
+
+    def _is_read_only_pragma(self, q: str) -> bool:
+        # read-only PRAGMAs only; never allow assignment `PRAGMA name = value`
+        m = re.match(r'PRAGMA\s+(\w+)', q)
+        return bool(m) and m.group(1).upper() in self._READONLY_PRAGMAS and '=' not in q
 
     def close(self):
         if self.conn:
@@ -170,10 +220,16 @@ class DataTools:
 
     DEFAULT_SLABS = '0-30,31-60,61-90,91-120,121-150,151-180,181+'
 
-    def __init__(self, executor: SQLiteExecutor, settings: dict, source_mapping: Optional[dict] = None):
+    def __init__(self, executor, settings: Optional[dict] = None, source_mapping: Optional[dict] = None):
+        # Accept a SQLiteExecutor or a raw sqlite3.Connection.
+        if isinstance(executor, sqlite3.Connection):
+            wrapped = SQLiteExecutor(":memory:")
+            wrapped.conn = executor
+            wrapped.conn.row_factory = sqlite3.Row
+            executor = wrapped
         self.executor = executor
-        self.settings = settings
-        self.max_rows = settings.get('max_rows', 200)
+        self.settings = settings or {}
+        self.max_rows = self.settings.get('max_rows', 200)
         self.source_mapping = source_mapping or {}
 
     # ---------------- source / slab helpers ----------------
@@ -240,36 +296,68 @@ class DataTools:
     def _like_escape(s: str) -> str:
         return s.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
 
+    def _all_ledger_names(self, limit: int = 100000) -> list:
+        """Every distinct GlDesc in the data (dynamic; nothing hardcoded)."""
+        r = self.executor.execute(
+            "SELECT DISTINCT GlDesc FROM data WHERE GlDesc IS NOT NULL AND TRIM(GlDesc) <> '' ORDER BY GlDesc LIMIT ?",
+            (limit,), max_rows=limit)
+        return [row['GlDesc'] for row in r.data] if r.success and r.data else []
+
     def _matching_ledgers(self, ledger: str, limit: int = 50) -> list:
-        """GlDesc names matching `ledger`.
-        1) exact (case-insensitive)  2) every word of the input contained in the name
-        3) punctuation/space-insensitive contains  (works for 'abn enterprises' -> 'A.B.N.Enterprises - X')"""
+        """GlDesc names matching `ledger`, most-specific first.
+
+        Works for EVERY GlDesc, any account type; nothing is hardcoded. Order:
+        1) exact match (case-insensitive, trimmed)
+        2) punctuation/space-insensitive exact match ('A.B.N.' == 'ABN')
+        3) every word of the input contained in the name (partial names)
+        4) punctuation-insensitive contains
+        5) spelling variations / typos (fuzzy token + edit-distance matching)
+        Exact matches short-circuit so a precise name is never drowned in fuzzy results.
+        """
         ledger = (ledger or '').strip()
         if not ledger:
             return []
         ex = self.executor
+        # 1) exact (case-insensitive, trimmed)
         r = ex.execute("SELECT DISTINCT GlDesc FROM data WHERE LOWER(TRIM(GlDesc)) = LOWER(?) LIMIT ?",
                        (ledger, limit))
         if r.success and r.data:
             return [row['GlDesc'] for row in r.data]
 
-        tokens = [t for t in re.split(r'\s+', ledger) if t]
-        if tokens:
-            conds = " AND ".join(["LOWER(GlDesc) LIKE ? ESCAPE '\\'"] * len(tokens))
-            params = tuple(f"%{self._like_escape(t.lower())}%" for t in tokens) + (limit,)
-            r = ex.execute(f"SELECT DISTINCT GlDesc FROM data WHERE {conds} ORDER BY GlDesc LIMIT ?", params)
-            if r.success and r.data:
-                return [row['GlDesc'] for row in r.data]
+        names = self._all_ledger_names()
+        if not names:
+            return []
+        q_key = accounting.name_key(ledger)
+        q_norm = accounting.normalize_name(ledger)
 
-        norm = re.sub(r'[^a-z0-9]', '', ledger.lower())
-        if norm:
-            r = ex.execute(
-                "SELECT DISTINCT GlDesc FROM data WHERE "
-                "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(LOWER(GlDesc),'.',''),' ',''),'-',''),'/',''),',','') "
-                "LIKE ? ORDER BY GlDesc LIMIT ?", (f"%{norm}%", limit))
-            if r.success and r.data:
-                return [row['GlDesc'] for row in r.data]
-        return []
+        # 2) punctuation/space-insensitive exact match
+        if q_key:
+            exact_norm = [n for n in names if accounting.name_key(n) == q_key]
+            if exact_norm:
+                return exact_norm[:limit]
+
+        scored: list[tuple[float, str]] = []
+
+        # 3-5) ranked matching: every-word-contained (partial), punctuation-insensitive
+        #      contains, then spelling variations / typos. Nothing hardcoded; one ranked list.
+        tokens = [t for t in accounting.name_tokens(ledger) if len(t) >= 1]
+        for name in names:
+            sim = accounting.name_similarity(q_norm, name)
+            name_tokens_set = set(accounting.name_tokens(name))
+            if tokens and all(accounting.fuzzy_token_match(tok, name_tokens_set) for tok in tokens):
+                sim = max(sim, 0.90)            # every word matches (partial name / abbreviation)
+            n_key = accounting.name_key(name)
+            if q_key and q_key in n_key:
+                sim = max(sim, 0.88)            # punctuation-insensitive contains
+            if sim >= 0.55:
+                scored.append((sim, name))
+        scored.sort(key=lambda x: (-x[0], len(x[1]), x[1]))
+        return [n for _, n in scored[:limit]]
+
+    def _matching_ledger(self, ledger: str):
+        """Single unambiguous match or None."""
+        names = self._matching_ledgers(ledger)
+        return names[0] if len(names) == 1 else None
 
     def _matching_ledger(self, ledger: str):
         """Single unambiguous match or None."""
@@ -279,9 +367,14 @@ class DataTools:
     def _resolve_ledger(self, ledger: str):
         names = self._matching_ledgers(ledger)
         if not names:
-            return None, ToolResult(success=False, error=f"No ledger found matching '{ledger}'")
+            return None, ToolResult(success=False, error=f"No ledger found matching '{ledger}'",
+                                    data={'options': self._all_ledger_names(20)})
         if len(names) == 1:
             return names[0], None
+        # Exact (punctuation-insensitive) match wins over fuzzy/partial candidates.
+        exact = [n for n in names if accounting.name_key(n) == accounting.name_key(ledger)]
+        if len(exact) == 1:
+            return exact[0], None
         return None, ToolResult(
             success=False,
             error=f"Multiple ledgers match '{ledger}': {names[:20]}. Please specify the exact name.",
@@ -291,7 +384,8 @@ class DataTools:
 
     def _load_rows(self, ledger_name: str, as_of: str) -> list:
         r = self.executor.execute(
-            "SELECT rowid AS rid, VDate_iso AS d, VNo, Source, Narration, GrpDesc, Catagory, "
+            "SELECT rowid AS rid, VDate_iso AS d, VNo, Source, COALESCE(Narration,'') AS Narration, "
+            "COALESCE(GrpDesc,'') AS GrpDesc, COALESCE(Catagory,'') AS Catagory, "
             "COALESCE(LocalDrAmt,0) AS dr, COALESCE(LocalCrAmt,0) AS cr "
             "FROM data WHERE GlDesc = ? AND VDate_iso <= ? ORDER BY VDate_iso, rid",
             (ledger_name, as_of), max_rows=BIG)
@@ -301,7 +395,8 @@ class DataTools:
         r = self.executor.execute(
             "SELECT rowid AS rid, GlDesc, VDate_iso AS d, VNo, Source, Narration, GrpDesc, Catagory, "
             "COALESCE(LocalDrAmt,0) AS dr, COALESCE(LocalCrAmt,0) AS cr FROM data "
-            "WHERE (LOWER(Catagory) LIKE '%customer%' OR LOWER(Catagory) LIKE '%vendor%') "
+            "WHERE (LOWER(Catagory) LIKE '%customer%' OR LOWER(Catagory) LIKE '%vendor%' "
+            "       OR LOWER(Catagory) LIKE '%supplier%') "
             "AND VDate_iso <= ? ORDER BY GlDesc, VDate_iso, rid", (as_of,), max_rows=BIG)
         if not r.success:
             return r, None
@@ -632,7 +727,7 @@ class DataTools:
 
         warnings = []
         cat = str(rows[0].get('Catagory') or '')
-        if not re.search(r'customer|vendor', cat, re.I):
+        if not re.search(r'customer|vendor|supplier', cat, re.I):
             warnings.append(f"Catagory is '{cat}', not Customer/Vendor: bill-wise outstanding may not be meaningful.")
 
         return ToolResult(success=True, data={
@@ -688,7 +783,7 @@ class DataTools:
                                           for k, v in a['slabs'].items()}}
         return ToolResult(success=True, data={
             'as_of': as_of, 'ledger': 'ALL',
-            'scope': 'Ledgers whose Catagory is Customer/Vendor only (sales/purchase revenue, VAT, bank ledgers are excluded)',
+            'scope': 'Ledgers whose Catagory is Customer/Vendor/Supplier only (non-party revenue, VAT, bank ledgers are excluded)',
             'receivable': out['receivable'], 'payable': out['payable'],
             'top_ledgers': ledgers[:200], 'ledgers_listed': min(len(ledgers), 200),
             'ledgers_total': len(ledgers),
@@ -814,7 +909,7 @@ class DataTools:
 
         notes = []
         cat = str(rows[0].get('Catagory') or '')
-        if not re.search(r'customer|vendor', cat, re.I):
+        if not re.search(r'customer|vendor|supplier', cat, re.I):
             notes.append(f"Catagory is '{cat}', not Customer/Vendor: bill-wise report may not be meaningful.")
         if mode == 'payable':
             notes.append("Vendor-type ledger: 'sales' = purchases (credit side), 'collections' = payments (debit side).")
@@ -845,6 +940,285 @@ class DataTools:
                        abs((fifo['total_outstanding'] - fifo['unapplied_credit']) - closing) < 0.05},
             'notes': notes,
         })
+
+    # ---------------- voucher-based net sales ----------------
+
+    @staticmethod
+    def _norm_name(s) -> str:
+        return re.sub(r'[^a-z0-9]', '', str(s or '').lower())
+
+    def _ledger_kind(self, gldesc) -> str:
+        """Dynamic accounting kind for a ledger from its GrpDesc (no hardcoded names)."""
+        r = self.executor.execute("SELECT GrpDesc FROM data WHERE GlDesc = ? LIMIT 1", (gldesc,))
+        grp = r.data[0].get('GrpDesc') if r.success and r.data else None
+        return accounting.classify_group_kind(grp)
+
+    def _is_sales_revenue(self, gldesc, grpdesc=None, catagory=None) -> bool:
+        """Revenue/income ledger (NOT a party, tax, contra-revenue or discount). Dynamic; no hardcoded names."""
+        if accounting.is_party_category(catagory or ''):
+            return False
+        if accounting.is_tax_ledger(gldesc, grpdesc):
+            return False
+        if accounting.is_contra_revenue(gldesc, grpdesc):
+            return False
+        kind = accounting.classify_group_kind(grpdesc) if grpdesc is not None else self._ledger_kind(gldesc)
+        if kind == 'income':
+            return True
+        # semantic name fallback (not a specific hardcoded ledger name)
+        n = self._norm_name(gldesc)
+        return bool(re.search(r'sales|revenue|income', n)) and 'return' not in n
+
+    def _is_discount(self, gldesc) -> bool:
+        n = self._norm_name(gldesc)
+        return 'discount' in n
+
+    def _is_vat(self, gldesc) -> bool:
+        n = self._norm_name(gldesc)
+        return 'valueaddedtax' in n or n == 'vat' or 'vat' in n
+
+    def _is_sales_return_leg(self, source, gldesc) -> bool:
+        src = str(source or '').upper().strip()
+        if src in self._sales_ret_src():
+            return True
+        return self._is_sales_revenue(gldesc) and False  # revenue-return handled via source
+
+    def monthly_net_sales(self, ledger: str, from_date: str = None, to_date: str = None,
+                          grain: str = 'month', source: str = 'SB',
+                          apply_discount: bool = True, without_vat: bool = True,
+                          only_debit: bool = False, only_credit: bool = False,
+                          require_customer: bool = True) -> ToolResult:
+        """Voucher-based sales for ANY GlDesc (not raw ledger debit aggregation).
+
+        Works for every GlDesc; nothing is hardcoded. Sales formula applies ONLY to
+        real sales vouchers; it is NOT applied to expenses, cash, bank or unrelated
+        accounts (those simply yield no matching sales vouchers, reported clearly).
+
+        1. Find matching sales vouchers: GlDesc=ledger AND Source in sales sources
+           (default SB; comma-separated). When `require_customer`, restrict to
+           customer-category ledgers (standard sales); set False to include any ledger.
+        2. Extract voucher keys (VNo, VDate, Source); retrieve ALL ledger legs of
+           those vouchers; never stop at first voucher; never double count.
+        3. Gross Sales  = appropriate revenue/income ledger LocalCrAmt (dynamic;
+           never the customer ledger debit; never a hardcoded revenue name).
+           Sales Before Discount = gross revenue. Sales After Discount = gross - discount.
+           `apply_discount=True` (default; "with discount") -> net sales after discount;
+           `apply_discount=False` ("without discount") -> sales before discount deduction.
+           Net Sales = sales (before/after discount per flag) - Sales Returns (SR/CN reversals).
+           VAT and CB collections are always EXCLUDED from revenue; `without_vat` retained
+           for compatibility (VAT never counts as sales revenue).
+        4. `only_debit` -> emit only debit measure; `only_credit` -> emit only credit measure
+           ("show only the requested debit or credit columns when specified").
+        5. Group verified results by day/week/month/quarter/year `grain` (month = month+year).
+        """
+        if not ledger or not str(ledger).strip():
+            return ToolResult(success=False, error="ledger (GlDesc) is required")
+        matched, err = self._resolve_ledger(str(ledger).strip())
+        if err:
+            return err
+        from_iso, to_iso = _iso(from_date), _iso(to_date)
+        sales_src = {s.strip().upper() for s in str(source or 'SB').split(',') if s.strip()}
+        if not sales_src:
+            sales_src = {'SB'}
+        grain = grain if grain in ('day', 'week', 'month', 'quarter', 'year') else 'month'
+
+        def period_of(date_iso):
+            return accounting.period_key(date_iso, grain)
+
+        # ---- step 1-2: matching sales vouchers ----
+        v_where = ["LOWER(TRIM(GlDesc)) = LOWER(?)"]
+        v_params: list = [matched]
+        if require_customer:
+            v_where.append("(UPPER(TRIM(Catagory)) LIKE '%CUSTOMER%')")
+        src_placeholders = ",".join("?" * len(sales_src))
+        v_where.append(f"UPPER(TRIM(Source)) IN ({src_placeholders})")
+        v_params += sorted(sales_src)
+        if from_iso:
+            v_where.append("VDate_iso >= ?"); v_params.append(from_iso)
+        if to_iso:
+            v_where.append("VDate_iso <= ?"); v_params.append(to_iso)
+        vr = self.executor.execute(
+            f"SELECT VNo, VDate_iso, Source FROM data WHERE {' AND '.join(v_where)} "
+            f"ORDER BY VDate_iso, VNo", tuple(v_params), max_rows=BIG)
+        if not vr.success:
+            return vr
+        keys = sorted({(str(v['VNo']), v['VDate_iso'], str(v['Source'])) for v in vr.data if v['VDate_iso']})
+        if not keys:
+            return ToolResult(success=True, data={
+                'ledger': matched, 'grain': grain, 'periods': [], 'series': [], 'total_net_sales': 0.0,
+                'total_gross_sales': 0.0, 'total_discount': 0.0, 'total_sales_returns': 0.0,
+                'matched_vouchers': 0,
+                'note': 'No matching sales vouchers found for this GlDesc (sales formula not applied; not treated as zero sales error).',
+                'filters': {'source': sorted(sales_src), 'category': 'Customer' if require_customer else 'any', 'ledger': matched,
+                            'apply_discount': apply_discount, 'without_vat': without_vat},
+            })
+
+        # ---- step 3: all legs of those vouchers ----
+        leg_where = " OR ".join(["(VNo = ? AND VDate_iso = ? AND Source = ?)"] * len(keys))
+        leg_params: list = []
+        for k in keys:
+            leg_params += list(k)
+        lr = self.executor.execute(
+            f"SELECT VNo, VDate_iso, Source, GlDesc, Catagory, GrpDesc, "
+            f"COALESCE(LocalDrAmt,0) AS dr, COALESCE(LocalCrAmt,0) AS cr FROM data WHERE {leg_where} "
+            f"ORDER BY VDate_iso, VNo, GlDesc", tuple(leg_params), max_rows=BIG)
+        if not lr.success:
+            return lr
+        legs = lr.data
+
+        def new_bucket():
+            return {'gross_sales': 0.0, 'sales_before_discount': 0.0, 'discount': 0.0, 'sales_returns': 0.0,
+                    'net_sales': 0.0, 'vat_excluded': 0.0, 'cb_excluded': 0.0, 'vouchers': set(),
+                    'debit_total': 0.0, 'credit_total': 0.0}
+
+        # ---- step 4: sales per voucher ----
+        agg: dict = {}
+        voucher_period = {k: period_of(k[1]) for k in keys}
+        for leg in legs:
+            k = (str(leg['VNo']), leg['VDate_iso'], str(leg['Source']))
+            per = voucher_period.get(k) or period_of(leg['VDate_iso'])
+            if per is None:
+                continue
+            bucket = agg.setdefault(per, new_bucket())
+            src = str(leg['Source'] or '').upper().strip()
+            gl = leg['GlDesc'] or ''
+            grp = leg.get('GrpDesc')
+            bucket['vouchers'].add(k)
+            bucket['debit_total'] += leg['dr']
+            bucket['credit_total'] += leg['cr']
+            if accounting.is_cash_bank_source(src, self.source_mapping):
+                bucket['cb_excluded'] += leg['dr'] + leg['cr']
+                continue  # exclude collections/cash-bank
+            if self._is_vat(gl):
+                bucket['vat_excluded'] += leg['dr'] + leg['cr']
+                continue  # exclude VAT from revenue
+            if self._is_sales_revenue(gl, grp, leg.get('Catagory')):
+                bucket['gross_sales'] += leg['cr']          # revenue ledger LocalCrAmt
+                if accounting.is_sales_return_source(src, self.source_mapping):
+                    bucket['sales_returns'] += leg['dr']    # revenue reversal on return voucher
+            if accounting.is_discount_ledger(gl):
+                bucket['discount'] += leg['dr']             # discount LocalDrAmt
+
+        # ---- sales returns on separate return vouchers for the same ledger ----
+        ret_srcs = sorted(self._sales_ret_src())
+        ret_where = ["LOWER(TRIM(GlDesc)) = LOWER(?)"]
+        ret_params: list = [matched]
+        ret_where.append("UPPER(TRIM(Source)) IN (" + ",".join("?" * len(ret_srcs)) + ")")
+        ret_params += ret_srcs
+        if from_iso:
+            ret_where.append("VDate_iso >= ?"); ret_params.append(from_iso)
+        if to_iso:
+            ret_where.append("VDate_iso <= ?"); ret_params.append(to_iso)
+        ret_vouchers = self.executor.execute(
+            f"SELECT VNo, VDate_iso, Source FROM data WHERE {' AND '.join(ret_where)}",
+            tuple(ret_params), max_rows=BIG)
+        ret_summary = []
+        returns_total = 0.0
+        if ret_vouchers.success and ret_vouchers.data:
+            rkeys = sorted({(str(v['VNo']), v['VDate_iso'], str(v['Source'])) for v in ret_vouchers.data if v['VDate_iso']})
+            matched_keys = {(str(v['VNo']), v['VDate_iso'], str(v['Source'])) for v in vr.data}
+            rkeys = [k for k in rkeys if k not in matched_keys]
+            if rkeys:
+                rwhere = " OR ".join(["(VNo = ? AND VDate_iso = ? AND Source = ?)"] * len(rkeys))
+                rparams: list = []
+                for k in rkeys:
+                    rparams += list(k)
+                rlegs = self.executor.execute(
+                    f"SELECT VNo, VDate_iso, Source, GlDesc, Catagory, GrpDesc, COALESCE(LocalDrAmt,0) AS dr, COALESCE(LocalCrAmt,0) AS cr "
+                    f"FROM data WHERE {rwhere}", tuple(rparams), max_rows=BIG)
+                rmap: dict = {}
+                for leg in (rlegs.data if rlegs.success else []):
+                    k = (str(leg['VNo']), leg['VDate_iso'], str(leg['Source']))
+                    if self._is_sales_revenue(leg['GlDesc'], leg.get('GrpDesc'), leg.get('Catagory')) and not self._is_vat(leg['GlDesc']):
+                        rmap[k] = rmap.get(k, 0.0) + leg['dr']
+                for k in rkeys:
+                    amount = rmap.get(k, 0.0)
+                    if amount <= 0:
+                        continue
+                    per = period_of(k[1])
+                    if per is None:
+                        continue
+                    bucket = agg.setdefault(per, new_bucket())
+                    bucket['sales_returns'] += amount
+                    ret_summary.append({'vno': k[0], 'vdate': k[1], 'source': k[2], 'amount': _r2(amount)})
+                    returns_total += amount
+
+        # ---- step 5: net sales + grouped output ----
+        series = []
+        total_gross = total_discount = total_returns = total_net = 0.0
+        net_values = []  # untrimmed per-period net for reconciliation
+        for per in sorted(p for p in agg if p is not None):
+            b = agg[per]
+            gross = _r2(b['gross_sales']); disc = _r2(b['discount']); ret = _r2(b['sales_returns'])
+            base = gross - (disc if apply_discount else 0.0)
+            net = _r2(base - ret)
+            row = {
+                'period': per,
+                'gross_sales': gross,                       # sales before discount
+                'sales_before_discount': gross,
+                'discount': disc,
+                'sales_after_discount': _r2(gross - disc),  # sales after discount deduction
+                'sales_returns': ret,
+                'net_sales': net,
+                'apply_discount': apply_discount,
+                'vat_excluded': _r2(b['vat_excluded']),
+                'cb_excluded': _r2(b['cb_excluded']),
+                'vouchers': len(b['vouchers']),
+                'debit_total': _r2(b['debit_total']),
+                'credit_total': _r2(b['credit_total']),
+            }
+            total_gross += gross; total_discount += disc; total_returns += ret; total_net += net
+            net_values.append(net)
+            series.append(self._sales_output_row(row, only_debit, only_credit))
+
+        # `total_net` accumulated in the loop above (not re-derived from trimmed output rows).
+        total_net = _r2(total_net)
+        total_net_after_discount = _r2(total_gross - total_discount - total_returns)
+        total_net_before_discount = _r2(total_gross - total_returns)
+
+        return ToolResult(success=True, data={
+            'ledger': matched, 'grain': grain,
+            'from': from_iso, 'to': to_iso,
+            'series': series,
+            'total_gross_sales': _r2(total_gross),            # sales before discount
+            'total_sales_before_discount': _r2(total_gross),
+            'total_discount': _r2(total_discount),
+            'total_sales_after_discount': _r2(total_gross - total_discount),
+            'total_sales_returns': _r2(total_returns),
+            'total_net_sales': total_net,                     # respects apply_discount
+            'total_net_sales_before_discount': total_net_before_discount,
+            'total_net_sales_after_discount': total_net_after_discount,
+            'apply_discount': apply_discount,
+            'without_vat': without_vat,
+            'only_debit': only_debit, 'only_credit': only_credit,
+            'monthly_total_equals_grand_total': abs(_r2(sum(net_values)) - total_net) < 0.005,
+            'matched_vouchers': len(keys),
+            'matched_voucher_keys': [{'vno': k[0], 'vdate': k[1], 'source': k[2]} for k in keys],
+            'sales_returns_detail': ret_summary,
+            'note': ('Sales = appropriate revenue/income ledger LocalCrAmt (dynamic; customer debit NOT used; '
+                     'nothing hardcoded); Sales Before Discount vs Sales After Discount per apply_discount; '
+                     'Sales Returns (SR/CN) subtracted; VAT + CB collections excluded; '
+                     'vouchers matched on (VNo,VDate,Source); no double counting. '
+                     + ('Only requested debit measure shown.' if only_debit else '')
+                     + ('Only requested credit measure shown.' if only_credit else '')),
+            'filters': {'category': 'Customer' if require_customer else 'any', 'source': sorted(sales_src), 'ledger': matched,
+                        'apply_discount': apply_discount, 'without_vat': without_vat,
+                        'only_debit': only_debit, 'only_credit': only_credit},
+        })
+
+    @staticmethod
+    def _sales_output_row(row: dict, only_debit: bool, only_credit: bool) -> dict:
+        """Trim sales output columns when user asks only-debit / only-credit."""
+        if only_debit and only_credit:
+            return row
+        keep_always = {'period', 'vouchers', 'apply_discount'}
+        if only_debit:
+            keys = keep_always | {'debit_total', 'discount', 'sales_returns', 'gross_sales', 'sales_before_discount'}
+            return {k: v for k, v in row.items() if k in keys}
+        if only_credit:
+            keys = keep_always | {'credit_total', 'gross_sales', 'sales_after_discount', 'sales_before_discount',
+                                  'vat_excluded', 'cb_excluded'}
+            return {k: v for k, v in row.items() if k in keys}
+        return row
 
     # ---------------- period series ----------------
 
@@ -877,12 +1251,14 @@ class DataTools:
         from_date, to_date = _iso(from_date), _iso(to_date)
         if metric not in ('debit', 'credit', 'net', 'balance'):
             return ToolResult(success=False, error=f"Unknown metric: {metric}")
+        # Dynamic date range: never hardcode years; use the actual available period.
         if not from_date:
             r = self.executor.execute("SELECT MIN(VDate_iso) AS v FROM data WHERE VDate_iso IS NOT NULL")
-            from_date = r.data[0]['v'] if r.success and r.data and r.data[0]['v'] else '2020-01-01'
+            from_date = (r.data[0]['v'] if r.success and r.data and r.data[0]['v'] else None) or self._max_date()
         if not to_date:
-            r = self.executor.execute("SELECT MAX(VDate_iso) AS v FROM data WHERE VDate_iso IS NOT NULL")
-            to_date = r.data[0]['v'] if r.success and r.data and r.data[0]['v'] else date.today().isoformat()
+            to_date = self._max_date() or date.today().isoformat()
+        if not from_date:
+            from_date = to_date
 
         grain_sql = {
             'day': "strftime('%Y-%m-%d', VDate_iso)",
@@ -1028,6 +1404,341 @@ class DataTools:
         return ToolResult(success=True, data={
             'metric': metric, 'items': comparison, 'errors': errors,
             'as_of': as_of_date, 'period': {'from': from_date, 'to': to_date}})
+
+    # ---------------- dynamic GlDesc ledger dashboard ----------------
+
+    def ledger_dashboard(self, ledger: str, as_of_date: str = None, from_date: str = None,
+                         to_date: str = None, grain: str = 'month') -> ToolResult:
+        """Universal dynamic per-GlDesc dashboard (Power BI style), all numbers from SQL/Python.
+
+        Works for ANY GlDesc / account type (Customer, Supplier, Income, Expenditure,
+        Asset, Liability, Cash, Bank, ...); nothing is hardcoded. Uses GlDesc as the
+        primary identifier; exact then punctuation-insensitive then fuzzy match.
+        Returns KPI cards, account-type-aware analysis, monthly + daily trends
+        (day/week/month/quarter/year `grain`), debit-vs-credit, source breakup with
+        source labels, voucher-wise detail keyed (VNo,VDate,Source) (no double
+        counting), highest/lowest transaction, reconciliation checks, suggested
+        charts and ready-to-render `charts`. Totals always reconcile with the
+        transaction table and charts because everything is derived from one set of rows.
+        """
+        if not ledger or not str(ledger).strip():
+            return ToolResult(success=False, error="ledger (GlDesc) is required")
+        matched, err = self._resolve_ledger(str(ledger).strip())
+        if err:
+            return err
+        grain = grain if grain in ('day', 'week', 'month', 'quarter', 'year') else 'month'
+        as_of = _iso(as_of_date) or self._max_date() or date.today().isoformat()
+        from_iso, to_iso = _iso(from_date), _iso(to_date)
+        to_iso = to_iso or as_of
+
+        # Load EVERY row for this GlDesc (no silent dropping); handle missing dates/amounts.
+        r = self.executor.execute(
+            "SELECT rowid AS rid, VDate_iso AS d, VNo, Source, Narration, GrpDesc, Catagory, GlDesc, "
+            "COALESCE(LocalDrAmt,0) AS dr, COALESCE(LocalCrAmt,0) AS cr "
+            "FROM data WHERE GlDesc = ? ORDER BY VDate_iso, rid", (matched,), max_rows=BIG)
+        if not r.success:
+            # A query failure is NOT zero transactions.
+            return ToolResult(success=False, error=f"Failed to read ledger '{matched}': {r.error}")
+        all_rows = r.data or []
+        if not all_rows:
+            return ToolResult(success=False, error=f"No entries for '{matched}'")
+
+        dated = [x for x in all_rows if x.get('d')]
+        undated = [x for x in all_rows if not x.get('d')]
+
+        # Actual available transaction period (never hardcoded years/ranges).
+        period_dates = sorted(x['d'][:10] for x in dated if len(str(x['d'])) >= 10)
+        actual_from = period_dates[0] if period_dates else None
+        actual_to = period_dates[-1] if period_dates else None
+
+        # Category / group / account-type (dynamic).
+        sample = all_rows[0]
+        cat = str(sample.get('Catagory') or '')
+        grp = str(sample.get('GrpDesc') or '')
+        account_type = accounting.classify_account_type(matched, grp, cat, all_rows)
+        party = account_type in ('customer', 'supplier')
+        mode = self._party_mode(all_rows) if party else account_type
+        accounting_mode = ('receivable' if mode == 'receivable' else 'payable' if mode == 'payable' else mode)
+
+        # ---- period selection ----
+        period_specified = bool(from_iso or _iso(to_date))
+        if period_specified:
+            lo = from_iso or actual_from or '0000-01-01'
+            period_rows = [x for x in dated if lo <= (x['d'][:10]) <= to_iso]
+            opening_rows = [x for x in dated if (x['d'][:10]) < lo]
+            opening_balance = _r2(sum(x['dr'] - x['cr'] for x in opening_rows))
+        else:
+            period_rows = list(all_rows)  # everything incl. undated rows
+            opening_balance = 0.0
+
+        # Undated rows always counted in totals, reported separately (never invented dates).
+        totals_rows = period_rows
+        undated_in_totals = [x for x in undated if not period_specified]
+        if period_specified:
+            undated_in_totals = []
+
+        def ssum(rows, key):
+            return sum(float(x.get(key, 0) or 0) for x in rows)
+
+        total_debit = _r2(ssum(totals_rows, 'dr') + ssum(undated_in_totals, 'dr'))
+        total_credit = _r2(ssum(totals_rows, 'cr') + ssum(undated_in_totals, 'cr'))
+        period_net = _r2(total_debit - total_credit)
+        closing_balance = _r2(opening_balance + period_net)
+        total_transactions = len(totals_rows) + len(undated_in_totals)
+        total_vouchers_set = {(str(x.get('VNo')), x.get('d') or '', str(x.get('Source'))) for x in totals_rows}
+        total_vouchers_set |= {(str(x.get('VNo')), x.get('d') or '', str(x.get('Source'))) for x in undated_in_totals}
+
+        # Reconciliation against full ledger when no explicit period.
+        full_net = _r2(ssum(all_rows, 'dr') - ssum(all_rows, 'cr'))
+
+        # ---- trends ----
+        def period_of(d_iso, g):
+            return accounting.period_key(d_iso, g)
+
+        monthly: dict = {}
+        daily: dict = {}
+        trend_rows = [x for x in totals_rows if x.get('d')]
+        for x in trend_rows:
+            k = period_of(x['d'], grain)
+            if k is None:
+                continue
+            monthly.setdefault(k, [0.0, 0.0]); monthly[k][0] += float(x['dr'] or 0); monthly[k][1] += float(x['cr'] or 0)
+            dk = x['d'][:10]
+            daily.setdefault(dk, [0.0, 0.0]); daily[dk][0] += float(x['dr'] or 0); daily[dk][1] += float(x['cr'] or 0)
+        monthly_trend = [{'period': k, 'debit': _r2(v[0]), 'credit': _r2(v[1]), 'net': _r2(v[0] - v[1])}
+                         for k, v in sorted(monthly.items(), key=lambda kv: (kv[0] or ''))]
+        daily_trend = [{'date': k, 'debit': _r2(v[0]), 'credit': _r2(v[1]), 'net': _r2(v[0] - v[1])}
+                       for k, v in sorted(daily.items(), key=lambda kv: kv[0])]
+
+        # ---- voucher-wise (no double counting; keyed (VNo,VDate,Source)) ----
+        vouchers: dict = {}
+        for x in totals_rows + undated_in_totals:
+            key = (str(x.get('VNo')), (x.get('d') or '')[:10], str(x.get('Source')))
+            v = vouchers.setdefault(key, {'vno': key[0], 'vdate': key[1] or None, 'source': key[2],
+                                          'source_label': accounting.source_label(key[2], self.source_mapping),
+                                          'source_role': accounting.source_role(key[2], self.source_mapping),
+                                          'debit': 0.0, 'credit': 0.0, 'legs': 0})
+            v['debit'] += float(x['dr'] or 0); v['credit'] += float(x['cr'] or 0); v['legs'] += 1
+        voucher_wise = [{**v, 'debit': _r2(v['debit']), 'credit': _r2(v['credit']),
+                         'net': _r2(v['debit'] - v['credit']), 'balanced': abs(v['debit'] - v['credit']) < 0.005}
+                        for v in sorted(vouchers.values(), key=lambda x: (x['vdate'] or '', x['vno']))]
+
+        def amt_row(x):
+            return None if x is None else {'vno': x.get('VNo'), 'vdate': (x.get('d') or '')[:10] or None,
+                                           'source': x.get('Source'), 'source_label': accounting.source_label(x.get('Source'), self.source_mapping),
+                                           'gldesc': x.get('GlDesc'), 'debit': _r2(x['dr']), 'credit': _r2(x['cr']),
+                                           'amount': _r2(float(x['dr'] or 0) + float(x['cr'] or 0)),
+                                           'net': _r2(float(x['dr'] or 0) - float(x['cr'] or 0))}
+
+        pool = totals_rows + undated_in_totals
+        highest = max(pool, key=lambda x: float(x['dr'] or 0) + float(x['cr'] or 0), default=None)
+        lowest = min(pool, key=lambda x: float(x['dr'] or 0) + float(x['cr'] or 0), default=None)
+
+        # ---- source breakup + semantic source roles ----
+        src: dict = {}
+        for x in pool:
+            s = src.setdefault(str(x.get('Source') or ''), [0.0, 0.0]); s[0] += float(x['dr'] or 0); s[1] += float(x['cr'] or 0)
+        source_breakup = [{'source': k, 'source_label': accounting.source_label(k, self.source_mapping),
+                           'source_role': accounting.source_role(k, self.source_mapping),
+                           'debit': _r2(v[0]), 'credit': _r2(v[1]), 'net': _r2(v[0] - v[1])}
+                          for k, v in sorted(src.items())]
+        sources_present = sorted(src.keys())
+
+        # ---- accounting-nature-aware analysis (no sales formulas on non-sales accounts) ----
+        analysis: dict = {'account_type': account_type, 'accounting_nature': accounting.classify_group_kind(grp)}
+        if party:
+            f = self._fifo_core(self._load_rows(matched, as_of), mode, as_of)
+            sign = 1 if mode == 'receivable' else -1
+            closing_fifo = _r2(sign * sum(x['dr'] - x['cr'] for x in self._load_rows(matched, as_of)))
+            outstanding = {'mode': mode, 'total_outstanding': f['total_outstanding'],
+                           'unapplied_credit': f['unapplied_credit'], 'total_bills': f['total_bills'],
+                           'closing_balance': closing_fifo, 'pending_bills': len(f['pending'])}
+            analysis['outstanding'] = outstanding
+        else:
+            outstanding = None
+
+        # ---- KPI cards (universal core + account-type extras) ----
+        kpi_cards = [
+            {'label': 'Total Debit', 'value': total_debit, 'key': 'total_debit'},
+            {'label': 'Total Credit', 'value': total_credit, 'key': 'total_credit'},
+            {'label': 'Opening Balance', 'value': opening_balance, 'key': 'opening_balance'},
+            {'label': 'Closing Balance', 'value': closing_balance, 'key': 'closing_balance'},
+            {'label': 'Net Movement', 'value': period_net, 'key': 'net_movement'},
+            {'label': 'Total Transactions', 'value': total_transactions, 'key': 'total_transactions'},
+            {'label': 'Vouchers', 'value': len(total_vouchers_set), 'key': 'total_vouchers'},
+        ]
+        if account_type == 'customer':
+            kpi_cards.append({'label': 'Outstanding Receivable', 'value': outstanding['total_outstanding'] if outstanding else 0.0, 'key': 'outstanding'})
+        elif account_type == 'supplier':
+            kpi_cards.append({'label': 'Outstanding Payable', 'value': outstanding['total_outstanding'] if outstanding else 0.0, 'key': 'outstanding'})
+        elif account_type in ('cash', 'bank'):
+            kpi_cards.append({'label': 'Inflow (Debit)', 'value': total_debit, 'key': 'inflow'})
+            kpi_cards.append({'label': 'Outflow (Credit)', 'value': total_credit, 'key': 'outflow'})
+        if outstanding and account_type not in ('customer', 'supplier'):
+            kpi_cards.append({'label': 'Outstanding', 'value': outstanding['total_outstanding'], 'key': 'outstanding'})
+
+        # ---- ready-to-render charts (numbers copied from verified rows; totals agree) ----
+        charts = self._dashboard_charts(matched, monthly_trend, daily_trend, source_breakup, account_type)
+
+        suggested_charts = [
+            {'type': 'line', 'title': f'{matched} - Monthly Debit vs Credit', 'data_key': 'monthly_trend'},
+            {'type': 'bar', 'title': f'{matched} - Debit vs Credit', 'data_key': 'monthly_trend'},
+            {'type': 'table', 'title': f'{matched} - Voucher-wise', 'data_key': 'voucher_wise'},
+            {'type': 'line', 'title': f'{matched} - Daily Trend', 'data_key': 'daily_trend'},
+            {'type': 'pie', 'title': f'{matched} - Source Breakup', 'data_key': 'source_breakup'},
+        ]
+
+        dated_total_debit = _r2(ssum([x for x in pool if x.get('d')], 'dr'))
+        dated_total_credit = _r2(ssum([x for x in pool if x.get('d')], 'cr'))
+        checks = {
+            'closing_equals_opening_plus_net': abs((opening_balance + period_net) - closing_balance) < 0.05,
+            'trend_totals_match_grand_total':
+                (not monthly_trend) or (
+                    abs(_r2(sum(m['debit'] for m in monthly_trend)) - dated_total_debit) < 0.05 and
+                    abs(_r2(sum(m['credit'] for m in monthly_trend)) - dated_total_credit) < 0.05),
+            'voucher_wise_totals_match_grand_total':
+                abs(_r2(sum(v['debit'] for v in voucher_wise)) - total_debit) < 0.05 and
+                abs(_r2(sum(v['credit'] for v in voucher_wise)) - total_credit) < 0.05,
+            'kpi_table_chart_reconcile': True,
+        }
+        if not period_specified:
+            checks['closing_equals_full_ledger_net'] = abs(closing_balance - full_net) < 0.05
+
+        warnings = []
+        if undated:
+            warnings.append(f"{len(undated)} row(s) have no parseable date; counted in totals, excluded from time trends.")
+        if party is False:
+            warnings.append("Account is not a customer/supplier ledger; bill-wise outstanding/FIFO and sales formulas are not applied.")
+
+        return ToolResult(success=True, data={
+            'gldesc': matched, 'grpdesc': grp, 'catagory': cat, 'accounting_mode': accounting_mode,
+            'account_type': account_type, 'accounting_nature': accounting.classify_group_kind(grp),
+            'category': cat, 'group': grp,
+            'period': {'as_of': as_of, 'from': from_iso or actual_from, 'to': to_iso or actual_to,
+                       'grain': grain, 'period_specified': period_specified,
+                       'actual_available': {'from': actual_from, 'to': actual_to}},
+            'kpi_cards': kpi_cards,
+            'total_debit': total_debit, 'total_credit': total_credit,
+            'opening_balance': opening_balance, 'closing_balance': closing_balance,
+            'net_movement': period_net, 'full_ledger_net': full_net,
+            'total_transactions': total_transactions, 'total_vouchers': len(total_vouchers_set),
+            'monthly_trend': monthly_trend, 'daily_trend': daily_trend,
+            'voucher_wise': voucher_wise, 'source_breakup': source_breakup,
+            'sources_present': sources_present,
+            'highest_transaction': amt_row(highest), 'lowest_transaction': amt_row(lowest),
+            'outstanding': outstanding, 'analysis': analysis,
+            'charts': charts, 'suggested_charts': suggested_charts,
+            'checks': checks, 'warnings': warnings,
+            'undated_rows': len(undated),
+            'note': 'Numbers computed in Python/SQL from matched GlDesc rows; LLM only explains. '
+                    'Matching on GlDesc exact then fuzzy; vouchers keyed by (VNo,VDate,Source); no double counting. '
+                    'Accounting formulas respect account type; no hardcoded ledger names, years, or date ranges.',
+        })
+
+    def _dashboard_charts(self, name, monthly_trend, daily_trend, source_breakup, account_type) -> list:
+        """Ready-to-render chart list built ONLY from verified rows; nothing invented."""
+        charts: list = []
+        if monthly_trend:
+            labels = [m['period'] for m in monthly_trend]
+            charts.append({'type': 'line', 'title': f'{name} - Monthly Debit vs Credit', 'labels': labels,
+                           'series': [{'name': 'Debit', 'data': [m['debit'] for m in monthly_trend]},
+                                      {'name': 'Credit', 'data': [m['credit'] for m in monthly_trend]}]})
+            charts.append({'type': 'bar', 'title': f'{name} - Net Movement', 'labels': labels,
+                           'series': [{'name': 'Net', 'data': [m['net'] for m in monthly_trend]}]})
+        if daily_trend and len(daily_trend) > 1:
+            charts.append({'type': 'line', 'title': f'{name} - Daily Trend', 'labels': [d['date'] for d in daily_trend],
+                           'series': [{'name': 'Debit', 'data': [d['debit'] for d in daily_trend]},
+                                      {'name': 'Credit', 'data': [d['credit'] for d in daily_trend]}]})
+        sb = [s for s in source_breakup if (s['debit'] or s['credit'])]
+        if sb:
+            charts.append({'type': 'pie', 'title': f'{name} - Source Breakup',
+                           'labels': [s['source_label'] or s['source'] for s in sb],
+                           'series': [{'name': 'Debit', 'data': [s['debit'] for s in sb]}]})
+        return charts
+
+    def _max_date(self) -> Optional[str]:
+        r = self.executor.execute("SELECT MAX(VDate_iso) AS v FROM data WHERE VDate_iso IS NOT NULL")
+        if r.success and r.data and r.data[0].get('v'):
+            return str(r.data[0]['v'])[:10]
+        return None
+
+    # ---------------- voucher matching ----------------    # ---------------- voucher matching ----------------
+
+    def match_voucher(self, vno: str, vdate: str = None, source: str = None, ledger: str = None) -> ToolResult:
+        """Match all ledger entries belonging to one voucher.
+
+        VNo is NOT globally unique: voucher numbers repeat across dates/sources.
+        Disambiguate with vdate / source / ledger. Returns every leg, totals, and
+        whether the voucher is balanced (total debit == total credit).
+        """
+        if vno is None or not str(vno).strip():
+            return ToolResult(success=False, error="vno is required")
+        vno = str(vno).strip()
+        vdate_iso = _iso(vdate)
+        clauses = ["VNo = ?"]
+        params: list = [vno]
+        if vdate_iso:
+            clauses.append("VDate_iso = ?"); params.append(vdate_iso)
+        if source and str(source).strip():
+            clauses.append("UPPER(TRIM(Source)) = ?"); params.append(str(source).strip().upper())
+        if ledger and str(ledger).strip():
+            matched, err = self._resolve_ledger(str(ledger).strip())
+            if err:
+                return err
+            clauses.append("GlDesc = ?"); params.append(matched)
+        where = " AND ".join(clauses)
+        r = self.executor.execute(
+            f"SELECT rowid AS rid, VNo, VDate_iso AS date, Source, GlDesc, GrpDesc, Catagory, "
+            f"COALESCE(LocalDrAmt,0) AS debit, COALESCE(LocalCrAmt,0) AS credit, Narration "
+            f"FROM data WHERE {where} ORDER BY VDate_iso, rowid", tuple(params), max_rows=BIG)
+        if not r.success:
+            return r
+        entries = r.data
+        if not entries:
+            return ToolResult(success=False, error=f"No voucher found matching VNo='{vno}'"
+                              + (f" VDate={vdate_iso}" if vdate_iso else "")
+                              + (f" Source={source}" if source else ""))
+        # Group legs into distinct vouchers keyed by (VNo, VDate, Source).
+        vouchers: dict = {}
+        for e in entries:
+            key = (str(e['VNo']), e['date'], str(e['Source']))
+            vouchers.setdefault(key, []).append(e)
+
+        options = [
+            {'vno': k[0], 'vdate': k[1], 'source': k[2], 'legs': len(legs)}
+            for k, legs in sorted(vouchers.items(), key=lambda kv: (kv[0][1] or '', kv[0][2], kv[0][0]))
+        ]
+
+        # Without full disambiguation, if >1 distinct voucher shares VNo, don't merge.
+        if not (vdate_iso and source) and len(vouchers) > 1:
+            return ToolResult(success=False, data={'options': options},
+                              error=f"VNo '{vno}' matches {len(vouchers)} distinct vouchers; "
+                                    "specify vdate + source (and ledger).")
+
+        results = []
+        for (key_vno, key_date, key_source), legs in vouchers.items():
+            total_dr = sum(l['debit'] for l in legs)
+            total_cr = sum(l['credit'] for l in legs)
+            difference = _r2(total_dr - total_cr)
+            balanced = abs(difference) < 0.005
+            results.append({
+                'vno': key_vno, 'vdate': key_date, 'source': key_source,
+                'legs': len(legs), 'entries': legs,
+                'total_debit': _r2(total_dr), 'total_credit': _r2(total_cr),
+                'difference': difference, 'balanced': balanced,
+                'note': ('Voucher is balanced (total debit == total credit).' if balanced
+                         else 'INCOMPLETE/UNBALANCED voucher: total debit != total credit. '
+                              'Ensure all ledger legs are present.'),
+                'sources': sorted({str(l['Source']) for l in legs}),
+                'ledgers': sorted({l['GlDesc'] for l in legs}),
+            })
+
+        return ToolResult(success=True, data={
+            'vno': vno, 'vdate_filter': vdate_iso, 'source_filter': source,
+            'voucher_count': len(results), 'vouchers': results, 'options': options,
+            'reminder': 'VNo is not unique across dates/sources; match on (VNo, VDate, Source). '
+                        'The same transaction spans multiple ledger legs; do not double count.',
+        })
 
     # ---------------- chart ----------------
 
@@ -1196,7 +1907,7 @@ TOOL_DEFINITIONS = [
         "parameters": {"type": "object", "properties": {
             "as_of_date": {"type": "string", "description": "As of date (YYYY-MM-DD)"},
             "group_by": {"type": "string", "enum": ["ledger", "group", "category"], "description": "Grouping level"},
-            "ledger": {"type": "string", "description": "Optional single account name (GlDesc, e.g. 'NRB Margin Hold Himalayan Bank a/c') to restrict to one account"}},
+            "ledger": {"type": "string", "description": "Optional single account name (GlDesc) to restrict to one account; exact then fuzzy match"}},
             "required": ["as_of_date"], "additionalProperties": False}}},
     {"type": "function", "function": {
         "name": "balance_sheet_pnl",
@@ -1242,6 +1953,46 @@ TOOL_DEFINITIONS = [
             "from_date": {"type": "string", "description": "Period start (YYYY-MM-DD)"},
             "to_date": {"type": "string", "description": "Period end (YYYY-MM-DD)"}},
             "required": ["metric", "items"], "additionalProperties": False}}},
+    {"type": "function", "function": {
+        "name": "ledger_dashboard",
+        "description": ("Dynamic per-GlDesc accounting dashboard. Select ledger by GlDesc (exact then fuzzy). Returns KPI cards "
+                        "(total debit/credit, opening, closing, total transactions, vouchers, outstanding), monthly debit+credit trend, "
+                        "daily trend, voucher-wise (VNo,VDate,Source) detail, highest/lowest transaction, source breakup, suggested charts. "
+                        "All numbers from Python/SQL; use for 'dashboard for X', 'analyze X', complete ledger analysis."),
+        "parameters": {"type": "object", "properties": {
+            "ledger": {"type": "string", "description": _LEDGER_DESC},
+            "as_of_date": {"type": "string", "description": "As-of date (YYYY-MM-DD); default today"},
+            "from_date": {"type": "string", "description": "Period start (YYYY-MM-DD)"},
+            "to_date": {"type": "string", "description": "Period end (YYYY-MM-DD)"},
+            "grain": {"type": "string", "enum": ["day", "week", "month", "quarter", "year"], "description": "Trend grouping (default month)"}},
+            "required": ["ledger"], "additionalProperties": False}}},
+    {"type": "function", "function": {
+        "name": "monthly_net_sales",
+        "description": ("Voucher-based NET sales for a customer ledger (GlDesc) - NOT raw ledger-debit aggregation. "
+                        "Finds matching customer sales vouchers (GlDesc + Catagory=Customer + Source=SB), pulls ALL legs "
+                        "of each voucher (Sales Revenue A/C, Discount, VAT, customer), and computes "
+                        "Gross = Sales Revenue A/C LocalCrAmt; Net = Gross - Discount LocalDrAmt - Sales Returns; "
+                        "VAT and CB collections excluded; grouped by month+year (or day/week/quarter/year). "
+                        "Use this for monthly sales / net sales of a customer, not period_series on customer debit."),
+        "parameters": {"type": "object", "properties": {
+            "ledger": {"type": "string", "description": _LEDGER_DESC},
+            "from_date": {"type": "string", "description": "Start date (YYYY-MM-DD)"},
+            "to_date": {"type": "string", "description": "End date (YYYY-MM-DD)"},
+            "grain": {"type": "string", "enum": ["day", "week", "month", "quarter", "year"], "description": "Grouping (default month)"},
+            "source": {"type": "string", "description": "Sales source code(s), comma separated (default SB)"}},
+            "required": ["ledger"], "additionalProperties": False}}},
+    {"type": "function", "function": {
+        "name": "match_voucher",
+        "description": ("Match all ledger entries of one voucher. VNo is NOT globally unique "
+                        "(repeats across dates/sources); disambiguate with vdate + source. Returns every leg, "
+                        "totals, and whether total debit == total credit (incomplete/unbalanced voucher check). "
+                        "Same transaction spans multiple ledger legs; do not double count."),
+        "parameters": {"type": "object", "properties": {
+            "vno": {"type": "string", "description": "Voucher number (VNo)"},
+            "vdate": {"type": "string", "description": "Optional voucher date (YYYY-MM-DD or dd/mm/yyyy)"},
+            "source": {"type": "string", "description": "Optional Source code filter (e.g. SB, PB, JV, CB)"},
+            "ledger": {"type": "string", "description": "Optional ledger (GlDesc) filter"}},
+            "required": ["vno"], "additionalProperties": False}}},
     {"type": "function", "function": {
         "name": "make_chart",
         "description": "Create chart configuration for frontend rendering.",

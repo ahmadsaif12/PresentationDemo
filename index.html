@@ -438,11 +438,18 @@
         .table-search input { flex: 1; padding: 6px 10px; font-size: 12px; }
 
         /* Charts */
+        .message.assistant .kpi-grid + .chart-grid { margin-top: 4px; }
+        .chart-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; margin: 12px 0; }
+        .kpi-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin: 12px 0; }
+        .kpi-card { background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px; }
+        .kpi-value { font-size: 18px; font-weight: 700; color: var(--text-primary); word-break: break-word; }
+        .kpi-label { font-size: 11px; color: var(--text-muted); margin-top: 4px; text-transform: uppercase; letter-spacing: 0.04em; }
+        .kpi-sub { font-size: 10px; color: var(--text-muted); margin-top: 2px; }
         .chart-wrapper { margin: 12px 0; background: var(--bg-primary); border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
         .chart-header { padding: 10px 12px; background: var(--bg-tertiary); border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 500; }
         .chart-container { padding: 16px; min-height: 280px; position: relative; }
         /* renderChart output uses class="chart" */
-        .chart { margin: 12px 0; padding: 14px 14px 10px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
+        .chart { margin: 0; padding: 14px 14px 10px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
         .chart-title { font-size: 13px; font-weight: 600; color: var(--text-primary); margin-bottom: 10px; }
         .chart svg { display: block; width: 100%; max-width: 640px; height: auto; max-height: 300px; color: var(--text-muted); }
         .chart svg text { fill: var(--text-secondary); }
@@ -1537,7 +1544,7 @@
                     showToast(data.error, 'error');
                 } else {
                     state.sessionId = data.session_id;
-                    addMessage('assistant', data.answer, data.charts || []);
+                    addMessage('assistant', data.answer, data.charts || [], data.kpis || []);
                 }
             } catch (err) {
                 hideTyping(typingId);
@@ -1660,7 +1667,7 @@
             currentMessages = chat.messages.slice();
             const container = $('chatMessages');
             container.innerHTML = '';
-            currentMessages.forEach(m => addMessage(m.role, m.content, m.charts || []));
+            currentMessages.forEach(m => addMessage(m.role, m.content, m.charts || [], m.kpis || []));
             container.scrollTop = container.scrollHeight;
             restoringChat = false;
             renderSidebar();
@@ -1684,14 +1691,25 @@
             else renderSidebar();
         }
 
-        function addMessage(role, content, charts = []) {
+        function renderKpis(kpis) {
+            if (!Array.isArray(kpis) || kpis.length === 0) return '';
+            const cards = kpis.map(k => {
+                const value = typeof k.value === 'number' ? k.value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : escapeHtml(String(k.value ?? ''));
+                const label = escapeHtml(k.label || k.key || '');
+                const ledger = k.ledger ? `<div class="kpi-sub">${escapeHtml(k.ledger)}</div>` : '';
+                return `<div class="kpi-card"><div class="kpi-value">${value}</div><div class="kpi-label">${label}</div>${ledger}</div>`;
+            }).join('');
+            return `<div class="kpi-grid">${cards}</div>`;
+        }
+
+        function addMessage(role, content, charts = [], kpis = []) {
             const container = $('chatMessages');
             const div = document.createElement('div');
             div.className = `message ${role}`;
             const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-            // Render markdown-like content + optional chart data
-            const rendered = renderMarkdown(content) + renderCharts(charts);
+            // Render markdown-like content + optional KPI cards + chart data
+            const rendered = renderMarkdown(content) + renderKpis(kpis) + renderCharts(charts);
 
             div.innerHTML = `
                 <div class="avatar">${role === 'user' ? '👤' : '🤖'}</div>
@@ -1714,7 +1732,7 @@
 
             // Record into chat history sidebar (skip while restoring a saved chat).
             if (!restoringChat && (role === 'user' || role === 'assistant')) {
-                currentMessages.push({ role, content, charts: Array.isArray(charts) ? charts : [] });
+                currentMessages.push({ role, content, charts: Array.isArray(charts) ? charts : [], kpis: Array.isArray(kpis) ? kpis : [] });
                 syncActiveChat();
                 renderSidebar();
             }
@@ -1759,7 +1777,7 @@
 
         function renderCharts(charts) {
             if (!Array.isArray(charts) || charts.length === 0) return '';
-            return charts.map(renderChart).join('');
+            return `<div class="chart-grid">${charts.map(renderChart).join('')}</div>`;
         }
 
         function renderChart(chart) {
@@ -1786,6 +1804,34 @@
             const zeroLine = `<line x1="${padLeft}" y1="${baseY}" x2="${width - padRight}" y2="${baseY}" stroke="currentColor" opacity="0.25"/>`;
 
             let body = '';
+            if (type === 'pie') {
+                const vals = series.flatMap(s => s.data).map(v => Math.max(0, v));
+                const total = vals.reduce((a, b) => a + b, 0) || 1;
+                const colors = (i) => `hsl(${(i * 67) % 360},65%,50%)`;
+                let angle = -Math.PI / 2;
+                const cx = width / 2, cy = padTop + plotH / 2 + 4, r = Math.min(plotW, plotH) / 2 - 8;
+                const slices = [];
+                const flat = [];
+                series.forEach(s => s.data.forEach((v, i) => flat.push({ v: Math.max(0, v), label: labels[i] || s.name, series: s.name })));
+                flat.forEach((item, idx) => {
+                    const frac = item.v / total;
+                    const a2 = angle + frac * Math.PI * 2;
+                    const x1 = cx + r * Math.cos(angle), y1 = cy + r * Math.sin(angle);
+                    const x2 = cx + r * Math.cos(a2), y2 = cy + r * Math.sin(a2);
+                    const large = frac > 0.5 ? 1 : 0;
+                    slices.push(`<path d="M ${cx} ${cy} L ${x1.toFixed(1)} ${y1.toFixed(1)} A ${r} ${r} 0 ${large} 1 ${x2.toFixed(1)} ${y2.toFixed(1)} Z" fill="${colors(idx)}"><title>${escapeAttr(item.label)} ${item.v}</title></path>`);
+                    angle = a2;
+                });
+                body = slices.join('');
+                return `
+                    <div class="chart" data-chart-type="pie">
+                        ${title}
+                        <svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" role="img" aria-label="${escapeAttr(chart.title || 'Chart')}">
+                            ${body}
+                        </svg>
+                        <div class="table-wrapper"><table><thead><tr><th>Label</th><th>Value</th></tr></thead><tbody>${flat.map((it, i) => `<tr><td>${escapeHtml(it.label)}</td><td>${it.v}</td></tr>`).join('')}</tbody></table></div>
+                    </div>`;
+            }
             if (type === 'line' || type === 'area') {
                 body = series.map((s, si) => {
                     const points = s.data.map((v, i) => {
