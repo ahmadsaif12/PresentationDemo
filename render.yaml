@@ -1,0 +1,50 @@
+# Render Blueprint — https://render.com/docs/blueprint-spec
+# Single-process web service. NOTE: app state (in-memory SQLite, chat sessions,
+# data cache, auto-refresh) is per-process -> keep numInstances: 1.
+services:
+  - type: web
+    name: presentation-demo
+    runtime: python
+    plan: starter            # persistent disks require a paid instance
+    region: oregon           # change as needed
+    numInstances: 1
+    autoDeploy: true
+
+    # Run from repo root; app serves index.html at / and mounts /static from CWD.
+    rootDir: .
+
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12"
+
+      # Secrets: set in Render dashboard (sync: false => not stored in repo).
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: DATA_API_KEY
+        sync: false
+
+      # Optional overrides (set value or mark sync: false).
+      - key: OPENAI_MODEL
+        sync: false
+      - key: OPENAI_BASE_URL
+        sync: false
+      - key: ENABLE_LLM_SCHEMA_ANALYSIS
+        value: "false"        # opt-in: "true" to allow LLM schema analysis
+      - key: OPENAI_TRANSCRIBE_MODEL
+        sync: false
+
+      # PORT is injected by Render; app reads $PORT (default 8080). Not set here.
+
+    buildCommand: pip install -r requirements.txt
+
+    # Persist settings.json (saved companies + keys) on a disk.
+    # App writes ./settings.json in CWD (/app); symlink it onto the mounted disk.
+    # NOTE: mounting a disk at /app/data does NOT capture /app/settings.json directly.
+    startCommand: mkdir -p /app/data && ln -sf /app/data/settings.json /app/settings.json && uvicorn app:app --host 0.0.0.0 --port $PORT
+
+    healthCheckPath: /health
+
+    disk:
+      name: presentation-data
+      mountPath: /app/data
+      sizeGB: 1

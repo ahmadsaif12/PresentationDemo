@@ -1867,19 +1867,8 @@
             // Horizontal rule
             html = html.replace(/^---$/gm, '<hr>');
 
-            // Tables (simple pipe tables)
-            html = html.replace(/\|(.+)\|\n\|([\-\|\s]+)\|\n((?:\|.+\|\n?)+)/g, (_, header, sep, rows) => {
-                const cols = header.split('|').map(c => c.trim()).filter(c => c);
-                const headerHtml = cols.map(c => `<th>${c}</th>`).join('');
-                const rowsHtml = rows.trim().split('\n').map(row => {
-                    const cells = row.split('|').map(c => c.trim()).filter(c => c);
-                    return '<tr>' + cells.map((c, i) => {
-                        const isNum = /^[\d,]+\.?\d*$/.test(c.replace(/,/g, ''));
-                        return `<td class="${isNum ? 'number' : ''}">${c}</td>`;
-                    }).join('') + '</tr>';
-                }).join('');
-                return `<div class="table-wrapper"><div class="table-search"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><input type="text" placeholder="Search table..." oninput="filterTable(this)"></div><table><thead><tr>${headerHtml}</tr></thead><tbody>${rowsHtml}</tbody></table></div>`;
-            });
+            // Tables (robust pipe tables)
+            html = renderMarkdownTables(html);
 
             // Paragraphs
             html = html.replace(/\n\n/g, '</p><p>');
@@ -1889,6 +1878,44 @@
             html = html.replace(/(<\/div>|<\/table>|<\/pre>|<\/blockquote>)<\/p>/g, '$1');
 
             return html;
+        }
+
+        // Parse pipe markdown tables line-by-line: allows `:`-alignment separators,
+        // missing trailing `|`, and rows without a trailing pipe; needs header + separator + >=1 body row.
+        function renderMarkdownTables(text) {
+            const lines = text.split('\n');
+            const out = [];
+            let i = 0;
+            const isRow = (l) => { const s = l.trim(); return s.startsWith('|') && (s.match(/\|/g) || []).length >= 2; };
+            const isSep = (l) => {
+                const s = l.trim().replace(/^\|/, '').replace(/\|$/, '').trim();
+                if (!s) return false;
+                return s.split('|').every(cell => /^\s*:?-+:?\s*$/.test(cell));
+            };
+            const splitCells = (l) => l.trim().replace(/^\|/, '').replace(/\|\s*$/, '').split('|').map(c => c.trim());
+            while (i < lines.length) {
+                if (isRow(lines[i]) && i + 1 < lines.length && isSep(lines[i + 1])) {
+                    const headerCells = splitCells(lines[i]);
+                    let j = i + 2;
+                    const bodyRows = [];
+                    while (j < lines.length && isRow(lines[j])) { bodyRows.push(splitCells(lines[j])); j++; }
+                    if (bodyRows.length > 0) {
+                        const headerHtml = headerCells.map(c => `<th>${c}</th>`).join('');
+                        const rowsHtml = bodyRows.map(cells =>
+                            '<tr>' + cells.map(c => {
+                                const isNum = /^-?[\d,]+\.?\d*$/.test(c.replace(/,/g, ''));
+                                return `<td class="${isNum ? 'number' : ''}">${c}</td>`;
+                            }).join('') + '</tr>'
+                        ).join('');
+                        out.push(`<div class="table-wrapper"><div class="table-search"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><input type="text" placeholder="Search table..." oninput="filterTable(this)"></div><table><thead><tr>${headerHtml}</tr></thead><tbody>${rowsHtml}</tbody></table></div>`);
+                        i = j;
+                        continue;
+                    }
+                }
+                out.push(lines[i]);
+                i++;
+            }
+            return out.join('\n');
         }
 
         function makeTableSortable(table) {

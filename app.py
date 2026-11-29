@@ -538,16 +538,107 @@ def scrub_markdown_tables(text: str) -> str:
     out = []
     i = 0
     while i < len(lines):
-        stripped = lines[i].strip()
-        if (stripped.startswith("|") and stripped.endswith("|") and i + 1 < len(lines)
-                and re.match(r"^\|[\s:\-|]+\|$", lines[i + 1].strip())):
+        if _is_markdown_table_header(lines[i]) and i + 1 < len(lines) and _is_markdown_table_separator(lines[i + 1]):
             i += 2
             while i < len(lines) and lines[i].strip().startswith("|"):
                 i += 1
             continue
         out.append(lines[i])
         i += 1
+    # drop stray pipe rows not part of a real table (no separator/body), e.g. a lone "| Total | 1.00 |"
+    out = [line for line in out if not (line.strip().startswith("|") and line.strip().count("|") >= 2)]
     return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+
+
+_TABLE_SEPARATOR_CELL_RE = re.compile(r"^\s*:?-+:?\s*$")
+
+
+def _is_markdown_table_header(line: str) -> bool:
+    stripped = line.strip()
+    return stripped.startswith("|") and stripped.count("|") >= 2
+
+
+def _is_markdown_table_separator(line: str) -> bool:
+    stripped = line.strip().strip("|").strip()
+    if not stripped:
+        return False
+    cells = stripped.split("|")
+    return bool(cells) and all(_TABLE_SEPARATOR_CELL_RE.match(cell) for cell in cells)
+
+
+def extract_markdown_tables(text: str) -> list[str]:
+    """Return each pipe-markdown table block (header + separator + body rows)."""
+    lines = text.split("\n")
+    tables: list[str] = []
+    i = 0
+    while i < len(lines):
+        if _is_markdown_table_header(lines[i]) and i + 1 < len(lines) and _is_markdown_table_separator(lines[i + 1]):
+            start = i
+            i += 2
+            while i < len(lines) and lines[i].strip().startswith("|") and lines[i].strip().count("|") >= 2:
+                i += 1
+            if i > start + 2:  # at least one body row
+                tables.append("\n".join(lines[start:i]).strip())
+            continue
+        i += 1
+    return tables
+
+
+def scrub_non_tables(text: str) -> str:
+    """Keep ONLY markdown tables (table-only request -> nothing else)."""
+    return "\n\n".join(extract_markdown_tables(text)).strip()
+
+
+def _md_cell(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if _is_number(value):
+        return f"{_r2(value):,.2f}"
+    return str(value).replace("|", "\\|").replace("\n", " ").strip()
+
+
+def _markdown_table_from_rows(rows: list[dict], max_rows: int = 200) -> Optional[str]:
+    """Verified rows -> markdown table. Numbers copied, never invented."""
+    keys = [k for k in dict.fromkeys(k for row in rows for k in row if not k.startswith("_"))]
+    if not keys:
+        return None
+    data_rows = [row for row in rows if str(row.get(keys[0], "")).strip().lower() not in _TOTAL_ROW_NAMES]
+    if not data_rows:
+        return None
+    header = "| " + " | ".join(keys) + " |"
+    separator = "| " + " | ".join(["---"] * len(keys)) + " |"
+    body = [
+        "| " + " | ".join(_md_cell(row.get(key)) for key in keys) + " |"
+        for row in data_rows[:max_rows]
+    ]
+    return "\n".join([header, separator, *body])
+
+
+def synthesize_fallback_table(messages: list[dict], max_rows: int = 200) -> Optional[str]:
+    """Markdown table built ONLY from successful tool output (verified numbers)."""
+    candidates = _chartable_candidates(messages)
+    candidates.sort(key=lambda item: (item[0], len(item[1])), reverse=True)
+    for _, rows in candidates:
+        table = _markdown_table_from_rows(rows, max_rows=max_rows)
+        if table:
+            return table
+    return None
+
+
+def enforce_table_only(answer: str, messages: list[dict]) -> str:
+    """Table-only request: output ONLY tables.
+
+    Model-emitted markdown tables kept; prose scrubbed; if no table was emitted,
+    a verified table is synthesized from successful tool output. Nothing is
+    fabricated: if nothing verifiable exists, the answer is left untouched.
+    """
+    tables = extract_markdown_tables(answer)
+    if tables:
+        return "\n\n".join(tables).strip()
+    synthesized = synthesize_fallback_table(messages)
+    return synthesized or answer
 
 
 def scrub_sql_from_answer(text: str) -> str:
@@ -577,6 +668,45 @@ _CHART_ONLY_RE = re.compile(
     re.IGNORECASE,
 )
 
+# A chart word inside a NEGATED phrase ("not in graph or charts", "no chart",
+# "without charts", "koi chart nahi"...) is NOT a chart request.
+_NEGATED_CHART_PHRASE_RE = re.compile(
+    r"\b(?:"
+    r"not\s+in\s+(?:a\s+|any\s+)?(?:chart|charts|graph|graphs|plot|plots)"
+    r"(?:\s*(?:,|or|and|&)\s*(?:chart|charts|graph|graphs|plot|plots))*"
+    r"|not\s+(?:a\s+|any\s+|the\s+)?(?:chart|charts|graph|graphs|plot|plots)"
+    r"|no\s+(?:chart|charts|graph|graphs|plot|plots|visuali[sz]ation)"
+    r"|without\s+(?:a\s+|any\s+)?(?:chart|charts|graph|graphs|plot|plots|visuali[sz]ation)"
+    r"|nor\s+(?:chart|charts|graph|graphs|plot|plots)"
+    r"|neither\s+(?:chart|charts|graph|graphs|plot|plots)"
+    r"|don.?t\s+(?:show|include|add|render|display|want|need)\s+(?:a\s+|any\s+|the\s+)?(?:chart|charts|graph|graphs|plot|plots)"
+    r"|bina\s+(?:chart|charts|graph|graphs)"
+    r"|koi\s+(?:chart|charts|graph|graphs)\s+(?:nahi|nahin|mat)"
+    r"|(?:chart|charts|graph|graphs|plot|plots)\s+(?:nahi|nahin|not\s+needed|not\s+required)"
+    r"|sans\s+(?:chart|charts|graph|graphs|plot|plots)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# A table word inside a NEGATED phrase ("no table", "without table", "not in tabular"...)
+# is NOT a table-only request.
+_NEGATED_TABLE_PHRASE_RE = re.compile(
+    r"\b(?:no|not|without|nor|neither|nahi|nahin|bina|koi|sans)\b(?:\s+\w+){0,3}?\s*\b(?:tables?|tabular)\b"
+    r"|\b(?:tables?|tabular)\s+(?:nahi|nahin|not\s+needed|not\s+required)\b",
+    re.IGNORECASE,
+)
+
+# Explicit request for BOTH a chart AND a table (e.g. "chart and table", "table + chart", "both").
+_BOTH_CONNECTOR = r"(?:\b(?:and|plus|with|aur)\b|&|\+)"
+_EXPLICIT_BOTH_RE = re.compile(
+    r"\b(?:chart|charts|graph|graphs)\b[^.;!?\n]{0,25}?" + _BOTH_CONNECTOR + r"[^.;!?\n]{0,25}?\btables?\b"
+    r"|\btables?\b[^.;!?\n]{0,25}?" + _BOTH_CONNECTOR + r"[^.;!?\n]{0,25}?\b(?:chart|charts|graph|graphs)\b"
+    r"|\bboth\b[^.;!?\n]{0,25}?\b(?:chart|charts|graph|graphs|tables?)\b",
+    re.IGNORECASE,
+)
+
+_SIRF_BAR_RE = re.compile(r"\b(sirf bar|only bar)\b", re.IGNORECASE)
+
 
 def _latest_user_message(messages: list[dict]) -> str:
     return next(
@@ -585,20 +715,66 @@ def _latest_user_message(messages: list[dict]) -> str:
     )
 
 
-def chart_allowed(messages: list[dict]) -> bool:
-    """User SIRF table maange (tabular/table, bina chart) toh chart mat dikhao.
+def _scrub_negated_phrases(text: str) -> str:
+    """Remove negated chart/table mentions so they can't count as requests."""
+    scrubbed = _NEGATED_TABLE_PHRASE_RE.sub(" ", text)
+    scrubbed = _NEGATED_CHART_PHRASE_RE.sub(" ", scrubbed)
+    return scrubbed
 
-    Explicit chart request ho toh table-only check override ho jaata hai.
+
+def _affirmative_chart_request(text: str) -> bool:
+    """A chart word that is NOT negated ('not in charts', 'no chart', ...)."""
+    return bool(_CHART_REQUEST_RE.search(_scrub_negated_phrases(text)))
+
+
+def _explicit_both(text: str) -> bool:
+    """User explicitly wants chart AND table (not chart-only, not table-only)."""
+    return bool(_EXPLICIT_BOTH_RE.search(_scrub_negated_phrases(text)))
+
+
+def table_only(messages: list[dict]) -> bool:
+    """User SIRF table maange (koi chart nahi)?"""
+    latest = _latest_user_message(messages)
+    if _explicit_both(latest):
+        return False
+    if _affirmative_chart_request(latest):
+        return False
+    scrubbed = _NEGATED_TABLE_PHRASE_RE.sub(" ", latest)
+    return bool(_TABLE_ONLY_RE.search(scrubbed))
+
+
+def chart_allowed(messages: list[dict]) -> bool:
+    """Chart render kar sakte hain? SIRF table / no-chart request par NAHI.
+
+    Explicit chart request ho toh chart allowed; table-only request par blocked.
     """
     latest = _latest_user_message(messages)
-    if _CHART_REQUEST_RE.search(latest):
+    if table_only(messages):
+        return False
+    if _explicit_both(latest):
         return True
-    return not bool(_TABLE_ONLY_RE.search(latest))
+    if _affirmative_chart_request(latest):
+        return True
+    if _NEGATED_CHART_PHRASE_RE.search(latest):
+        return False
+    return True
 
 
 def chart_only(messages: list[dict]) -> bool:
-    """User SIRF chart maange (koi table nahi)?"""
-    return bool(_CHART_ONLY_RE.search(_latest_user_message(messages)))
+    """User SIRF chart maange (koi table nahi)?
+
+    Plain chart/graph request ('show in charts', 'show in graph') => chart only,
+    UNLESS user explicitly asks for both chart and table.
+    """
+    latest = _latest_user_message(messages)
+    if not chart_allowed(messages):
+        return False
+    if _explicit_both(latest):
+        return False
+    if _affirmative_chart_request(latest):
+        return True
+    scrubbed = _NEGATED_CHART_PHRASE_RE.sub(" ", latest)
+    return bool(_CHART_ONLY_RE.search(scrubbed) or _SIRF_BAR_RE.search(scrubbed))
 
 
 def chat_tools_for(messages: list[dict]) -> list[dict]:
@@ -911,9 +1087,11 @@ RULES:
      make_chart sirf tab call karo jab custom chart type/labels/series chahiye ho (extra LLM round-trip avoid karo speed ke liye).
    - USER SIRF TABLE maange ("in tabular form", "sirf table", "tables me dikhao", "tabular", bina chart maange):
      SIRF EK table, koi chart nahi, koi make_chart call nahi, koi extra.
-   - USER CHART/graph/"bar diagram" maange: chart + table; chart pehle, phir table.
+   - USER CHART/graph/"bar diagram" maange ("show in charts", "show in graph"): SIRF chart, koi table nahi;
+     negated mentions ("not in chart", "not in graph or charts", "no chart") chart request NAHI hain.
    - USER SIRF CHART maange ("sirf chart", "only chart", "charts me dekhao", "no table", "without table", bina table):
      SIRF chart, koi table nahi (na markdown table, na chart ke andar table); sirf chart + lazmi relevant line.
+   - User explicitly chart + table dono maange ("chart and table", "both"): chart + table.
    - Chart type: default bar (bar diagram); time series line, hissa/breakup pie, comparison bar.
    - Chart ke liye alag/dusra query/metric mat chuno; chart table ke same verified numbers use kare; raw tool JSON nahi.
    - Sirf ek single number wala jawab ho to table mein dikhao.
@@ -960,7 +1138,8 @@ RULES:
     - Last row exactly `| **Total** | **<sum>** |`. Total tool verified rows ka sum ho; totals reconcile karo; warning dene se pehle sanity-check.
     - Amounts thousand separators ke saath; period/source assumption aur koi truncation/warning table ke neeche saaf likho.
     - User SIRF table maange ("in tabular form", tabular/table, bina chart): SIRF EK table, koi make_chart call nahi, koi chart nahi.
-    - Warna table ke SAATH make_chart call karo (bar diagram): labels = months, ek series "Total Sales", values table ke same tool-verified numbers;
+    - User SIRF chart maange ("show in charts", "show in graph", sirf chart/no table): SIRF chart, koi table nahi; table words NOT request.
+    - Warna (user sirf table nahi maange aur sirf chart bhi nahi) table ke SAATH make_chart call karo (bar diagram): labels = months, ek series "Total Sales", values table ke same tool-verified numbers;
       chart title e.g. "Monthly Sales – <matched GlDesc>". No months/data ho to chart mat banao. Chart koi extra table nahi hai.
     - Extra tables, full ledger summary, turnover/receivables/FIFO, suggestions, raw SQL, ya tool JSON add mat karo jab tak user explicitly maange.
 
@@ -1140,6 +1319,7 @@ def _charts_with_fallback(charts: list[dict], messages: list[dict]) -> list[dict
     ]
     selected = rendered if rendered else synthesize_fallback_charts(messages)
     if chart_only(messages):
+        selected = selected[:1]  # chart-only request -> EXACTLY ONE chart, no table
         for chart in selected:
             chart["show_table"] = False
     return selected
@@ -1260,9 +1440,12 @@ async def run_chat_completion(config: CompanyConfig, messages: list[dict], sessi
                 }
             original_answer = message.content or ""
             scrubbed = scrub_chart_json_from_answer(scrub_sql_from_answer(original_answer))
+            rendered_charts = _charts_with_fallback(charts, full_messages)
             if chart_only(full_messages):
-                scrubbed = scrub_markdown_tables(scrubbed)
-            return {"answer": scrubbed or original_answer, "messages": full_messages, "charts": _charts_with_fallback(charts, full_messages)}
+                scrubbed = scrub_markdown_tables(scrubbed)  # chart-only -> no table
+            if table_only(full_messages):
+                scrubbed = enforce_table_only(scrubbed, full_messages)
+            return {"answer": scrubbed or original_answer, "messages": full_messages, "charts": rendered_charts}
 
         # Execute tool calls
         for tool_call in message.tool_calls:
@@ -1386,6 +1569,8 @@ async def run_chat_completion(config: CompanyConfig, messages: list[dict], sessi
         answer = scrub_chart_json_from_answer(scrub_sql_from_answer(final_response.choices[0].message.content or ""))
         if chart_only(full_messages):
             answer = scrub_markdown_tables(answer)
+        if table_only(full_messages):
+            answer = enforce_table_only(answer, full_messages)
         return {"answer": answer, "messages": full_messages, "charts": _charts_with_fallback(charts, full_messages)}
     except Exception as e:
         return {"error": f"LLM provider error: {str(e)}"}
