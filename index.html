@@ -372,16 +372,100 @@
         .chat-history-item { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: var(--radius-sm); cursor: pointer; color: var(--text-secondary); border: 1px solid transparent; transition: all var(--transition); }
         .chat-history-item:hover { background: var(--bg-tertiary); color: var(--text-primary); }
         .chat-history-item.active { background: var(--bg-tertiary); color: var(--text-primary); border-color: var(--border); }
-        .chat-history-item .chat-history-title { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .chat-history-item .chat-history-title { display: block; font-size: 12px; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .chat-history-item .chat-history-icon { flex-shrink: 0; color: var(--text-muted); display: flex; }
         .chat-history-item .chat-history-main { flex: 1; min-width: 0; }
         .chat-history-item .chat-history-time { flex-shrink: 0; font-size: 10px; color: var(--text-muted); }
-        .chat-history-item .chat-history-del { opacity: 0; flex-shrink: 0; border: none; background: transparent; color: var(--text-muted); cursor: pointer; font-size: 14px; padding: 2px 4px; border-radius: 4px; }
-        .chat-history-item:hover .chat-history-del { opacity: 1; }
-        .chat-history-item .chat-history-del:hover { color: var(--error); background: var(--error-light); }
+        .chat-history-menu-btn { opacity: 0; flex-shrink: 0; display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: none; border-radius: 6px; background: transparent; color: var(--text-secondary); cursor: pointer; }
+        .chat-history-item:hover .chat-history-menu-btn { opacity: 1; }
+        .chat-history-item:hover .chat-history-time { display: none; }
+        .chat-history-menu-btn:hover { background: var(--bg-tertiary); color: var(--text-primary); }
+        .chat-history-rename-input { width: 100%; font-size: 12px; padding: 2px 6px; border: 1px solid var(--accent); border-radius: 6px; background: var(--bg-primary); color: var(--text-primary); }
+        .chat-item-menu { position: fixed; z-index: 1200; min-width: 158px; padding: 6px; background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow); }
+        .chat-item-menu-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; border: none; border-radius: 6px; background: transparent; color: var(--text-primary); font-size: 13px; font-family: var(--font-sans); cursor: pointer; text-align: left; }
+        .chat-item-menu-item:hover { background: var(--bg-tertiary); }
+        .chat-item-menu-item.danger { color: var(--error); }
+        .chat-item-menu-item.danger:hover { background: var(--error-light); }
         .chat-history-empty { font-size: 12px; color: var(--text-muted); padding: 8px; text-align: center; }
-        @media (max-width: 768px) { .chat-sidebar { width: 200px; } }
-        @media (max-width: 600px) { .chat-sidebar { display: none; } }
+
+        /* Sidebar dashboard navigation (ChatGPT-style rail) */
+        .sidebar-nav { display: flex; flex-direction: column; gap: 2px; }
+        .sidebar-nav-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--text-secondary); font-family: var(--font-sans); font-size: 13px; font-weight: 500; cursor: pointer; text-align: left; transition: all var(--transition); }
+        .sidebar-nav-item svg { flex-shrink: 0; }
+        .sidebar-nav-item:hover { background: var(--bg-tertiary); color: var(--text-primary); }
+        .sidebar-nav-item.active { background: var(--bg-tertiary); color: var(--text-primary); border-color: var(--border); }
+        .sidebar-nav-item.active svg { color: var(--accent); }
+
+        /* Sidebar bottom user card: username + Free plan + Upgrade (ChatGPT-style) */
+        .sidebar-user { position: relative; margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border); }
+        .sidebar-user-card { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--text-primary); font-family: var(--font-sans); cursor: pointer; text-align: left; transition: all var(--transition); }
+        .sidebar-user-card:hover { background: var(--bg-tertiary); }
+        .sidebar-avatar { width: 32px; height: 32px; flex-shrink: 0; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: var(--accent); color: #fff; font-size: 13px; font-weight: 600; text-transform: uppercase; }
+        .sidebar-user-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+        .sidebar-username { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .sidebar-plan { font-size: 11px; color: var(--text-muted); }
+        .upgrade-pill { flex-shrink: 0; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--accent-light); color: var(--accent); font-size: 11px; font-weight: 600; cursor: pointer; transition: all var(--transition); }
+        .upgrade-pill:hover { border-color: var(--accent); color: var(--accent-hover); }
+        .sidebar-user-dots { flex-shrink: 0; color: var(--text-muted); display: flex; }
+        .user-menu { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); padding: 6px; z-index: 1200; }
+        .user-menu.hidden { display: none; }
+        .user-menu-head { padding: 10px 12px; border-bottom: 1px solid var(--border); margin-bottom: 6px; }
+        .user-menu-head .um-name { font-size: 13px; font-weight: 600; }
+        .user-menu-head .um-plan { font-size: 11px; color: var(--text-muted); }
+        .user-menu-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 12px; border: none; border-radius: var(--radius-sm); background: transparent; color: var(--text-primary); font-family: var(--font-sans); font-size: 13px; cursor: pointer; text-align: left; transition: background var(--transition); }
+        .user-menu-item:hover { background: var(--bg-tertiary); }
+        .user-menu-item.danger { color: var(--error); }
+        .user-menu-item svg { flex-shrink: 0; color: var(--text-muted); }
+        .user-menu-item.danger svg { color: var(--error); }
+
+        /* Header model picker (Claude-style) */
+        .model-picker-wrap { position: relative; flex-shrink: 0; }
+        .model-btn { display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--text-primary); font-family: var(--font-sans); font-size: 13px; font-weight: 600; cursor: pointer; transition: all var(--transition); max-width: 240px; }
+        .model-btn:hover { background: var(--bg-tertiary); }
+        .model-btn svg { color: var(--text-muted); flex-shrink: 0; }
+        .model-btn-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .model-menu { position: absolute; top: calc(100% + 6px); left: 0; min-width: 280px; max-width: 340px; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); padding: 6px; z-index: 1200; }
+        .model-menu.hidden { display: none; }
+        .model-menu-head { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-muted); padding: 8px 12px 4px; }
+        .model-option { display: flex; align-items: flex-start; gap: 8px; width: 100%; padding: 9px 12px; border: none; border-radius: var(--radius-sm); background: transparent; color: var(--text-primary); font-family: var(--font-sans); cursor: pointer; text-align: left; transition: background var(--transition); }
+        .model-option:hover { background: var(--bg-tertiary); }
+        .model-option.selected { background: var(--accent-light); }
+        .model-option-main { flex: 1; min-width: 0; }
+        .model-option-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .model-option-provider { font-size: 11px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .model-badge { flex-shrink: 0; font-size: 10px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--bg-tertiary); border: 1px solid var(--border); color: var(--text-secondary); }
+        .model-badge.default { background: var(--accent-light); border-color: var(--accent); color: var(--accent); }
+        .model-option-check { flex-shrink: 0; color: var(--accent); visibility: hidden; padding-top: 2px; }
+        .model-option.selected .model-option-check { visibility: visible; }
+        .model-menu-empty { padding: 12px; font-size: 12px; color: var(--text-muted); }
+
+        /* Daily question quota: chip + exhausted banner + admin rows */
+        .quota-chip { cursor: pointer; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-tertiary); color: var(--text-secondary); font-weight: 500; }
+        .quota-chip:hover { border-color: var(--accent); color: var(--accent); }
+        .quota-chip.exhausted { border-color: var(--error); color: var(--error); background: var(--error-light); }
+        .quota-banner { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; max-width: 1200px; margin: 0 auto 10px; padding: 10px 14px; border: 1px solid var(--warning); background: var(--warning-light); border-radius: var(--radius-sm); font-size: 13px; color: var(--text-primary); }
+        .quota-banner.hidden { display: none; }
+        .quota-banner span { flex: 1; min-width: 200px; }
+        .admin-req-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-tertiary); margin-bottom: 8px; }
+        .admin-req-row .req-main { flex: 1; min-width: 180px; }
+        .admin-req-row .req-name { font-weight: 600; font-size: 13px; }
+        .admin-req-row .req-sub { font-size: 11px; color: var(--text-muted); }
+        .admin-extra-input { width: 90px; padding: 6px 8px; }
+        .admin-limit-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 12px; }
+        .admin-limit-row .field-group { margin-bottom: 0; }
+        .dashboard-tables table { width: 100%; border-collapse: collapse; font-size: 12px; }
+        .dashboard-tables th, .dashboard-tables td { padding: 9px 14px; text-align: center; border-bottom: 1px solid var(--border); }
+        .dashboard-tables th { background: var(--bg-tertiary); font-weight: 600; color: var(--text-primary); white-space: nowrap; }
+        .dashboard-tables td { color: var(--text-primary); }
+        .dashboard-tables tbody tr:nth-child(even) td { background: rgba(127,127,127,0.045); }
+        .dashboard-note { font-size: 12px; color: var(--text-muted); margin: 0 0 16px; }
+        .dashboard-note.hidden { display: none; }
+
+        @media (max-width: 768px) { .chat-sidebar { width: 220px; } }
+        @media (max-width: 600px) {
+            .chat-sidebar { position: fixed; left: 0; top: 0; bottom: 0; width: 260px; max-width: 85vw; z-index: 900; box-shadow: var(--shadow); }
+            .screen-chat.sidebar-collapsed .chat-sidebar { display: none; }
+        }
 
         .chat-messages { flex: 1; overflow-y: auto; padding: 24px; display: flex; flex-direction: column; gap: 20px; }
         .chat-messages::-webkit-scrollbar { width: 6px; }
@@ -484,9 +568,21 @@
         .chart circle.pt:hover { opacity: 0.7; }
         .chart path.slice { stroke: var(--bg-secondary); stroke-width: 2; transition: opacity 0.15s ease; }
         .chart path.slice:hover { opacity: 0.85; }
-        .chart .table-wrapper { margin: 10px 0 2px; border-radius: 6px; }
-        .chart .table-wrapper > table { min-width: 0; font-size: 11px; }
-        .chart .table-wrapper th, .chart .table-wrapper td { padding: 6px 10px; }
+        .chart .table-wrapper { margin: 10px 0 2px; border-radius: 6px; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+        .chart .table-wrapper > table { min-width: 720px; font-size: 11px; }
+        .chart .table-wrapper th, .chart .table-wrapper td { padding: 6px 10px; white-space: nowrap; }
+        .chart .table-wrapper th:first-child, .chart .table-wrapper td:first-child { min-width: 200px; text-align: left; }
+        /* Wide comparison tables (13+ cols): scroll instead of compressing,
+           sticky Category column, nowrap numerics, highlighted change cells. */
+        .message .table-wrapper.wide > table { min-width: 960px; }
+        .message .table-wrapper.wide th, .message .table-wrapper.wide td { white-space: nowrap; }
+        .message .table-wrapper th:first-child, .message .table-wrapper td:first-child { position: sticky; left: 0; z-index: 1; }
+        .message .table-wrapper th:first-child { background: var(--bg-tertiary); z-index: 2; }
+        .message .table-wrapper td:first-child { background: var(--bg-secondary); }
+        .message .table-wrapper.wide th:first-child, .message .table-wrapper.wide td:first-child { min-width: 200px; text-align: left; }
+        .message .table-wrapper.wide tbody tr:last-child td { font-weight: 700; background: var(--bg-tertiary); }
+        .message .table-wrapper td.chg-pos { color: var(--success); font-weight: 600; }
+        .message .table-wrapper td.chg-neg { color: var(--error); font-weight: 600; }
         .chart .table-wrapper th { cursor: default; position: static; background: var(--bg-tertiary); }
         .chart .table-wrapper th:hover { background: var(--bg-tertiary); }
         .chart .table-wrapper tbody tr:nth-child(even) td { background: transparent; }
@@ -532,6 +628,235 @@
         .chat-input-btn.secondary { background: var(--bg-tertiary); color: var(--text-secondary); }
         .chat-input-btn.secondary:hover { background: var(--border); color: var(--text-primary); }
         .input-hints { display: flex; gap: 16px; margin-top: 8px; font-size: 11px; color: var(--text-muted); max-width: 1200px; margin-left: auto; margin-right: auto; padding-left: 58px; }
+
+        /* ============================================================
+           ChatGPT/Claude-style polish (look only — same features/order;
+           these later rules intentionally override the plainer ones above)
+           ============================================================ */
+        .chat-sidebar { background: var(--bg-primary); border-right: none; padding: 12px 10px; gap: 6px; }
+        [data-theme="light"] .chat-sidebar { background: #f9f9f9; }
+        .chat-new-btn { border-radius: 999px; padding: 9px 14px; font-weight: 600; }
+        .sidebar-toggle { border-radius: 8px; }
+        .sidebar-nav-item { border-radius: 8px; }
+        .sidebar-nav-item.active { border-color: transparent; }
+        .chat-history-search { background: var(--bg-tertiary); border-color: transparent; border-radius: 999px; padding: 6px 12px; }
+        .chat-history-item { border-color: transparent; border-radius: 8px; padding: 7px 10px; }
+        .chat-history-item.active { border-color: transparent; }
+        .sidebar-user { border-top: none; padding-top: 6px; }
+        .sidebar-user-card { border-radius: 10px; padding: 8px; }
+        .chat-header { background: var(--bg-primary); border-bottom: none; box-shadow: none; padding: 10px 16px; }
+        .company-badge { background: transparent; border-color: transparent; font-weight: 600; }
+        .company-badge:hover { background: var(--bg-tertiary); border-color: transparent; }
+        .provider-badge { border: none; background: transparent; padding: 5px 6px; }
+        .model-btn { font-weight: 500; }
+        .chat-messages { padding: 12px 20px 28px; gap: 26px; }
+        .message { max-width: 880px; width: 100%; margin: 0 auto; gap: 14px; }
+        .message .avatar { width: 30px; height: 30px; font-size: 13px; font-weight: 600; box-shadow: none; }
+        .message.assistant .avatar { background: transparent; border: none; color: var(--text-primary); font-size: 16px; }
+        .message .content { padding: 2px 0; border-radius: 0; }
+        .message.assistant .content { background: transparent; border: none; }
+        .message.user .content { background: var(--bg-tertiary); border: none; border-radius: 18px; padding: 10px 16px; max-width: 75%; }
+        .message .meta { margin-bottom: 6px; font-weight: 500; }
+        .message-actions { border-top: none; padding-top: 4px; }
+        .token-usage { background: transparent; border: none; padding: 3px 0; }
+        .typing-indicator { padding: 8px 0; }
+        .empty-state h3 { font-size: 24px; font-weight: 600; color: var(--text-primary); letter-spacing: -0.02em; }
+        .empty-state p { font-size: 14px; }
+        .chat-suggestions { background: transparent; border-top: none; max-width: 880px; padding: 6px 20px 10px; }
+        .chat-suggestions .chip { background: var(--bg-secondary); padding: 7px 14px; }
+        .chat-input-area { background: transparent; border-top: none; padding: 8px 20px 14px; }
+        .chat-input-wrapper { max-width: 880px; background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 26px; padding: 8px 8px 8px 14px; box-shadow: 0 2px 12px rgba(0,0,0,0.06); transition: border-color var(--transition), box-shadow var(--transition); }
+        .chat-input-wrapper:focus-within { border-color: var(--border-hover); box-shadow: 0 4px 20px rgba(0,0,0,0.10); }
+        .chat-input-wrapper textarea { background: transparent; border: none; border-radius: 0; min-height: 40px; padding: 8px 4px; }
+        .chat-input-wrapper textarea:focus { box-shadow: none; }
+        .chat-input-btn { width: 38px; height: 38px; border-radius: 50%; }
+        #voiceBtn { background: transparent; color: var(--text-muted); }
+        #voiceBtn:hover { background: var(--bg-tertiary); color: var(--text-primary); }
+        #sendBtn { background: var(--text-primary); color: var(--bg-primary); }
+        #sendBtn:hover { opacity: 0.85; }
+        .input-hints { max-width: 880px; padding-left: 14px; }
+        @media (max-width: 768px) {
+            .chat-messages { padding: 12px 14px 24px; }
+            .message.user .content { max-width: 88%; }
+        }
+
+        /* ============================================================
+           Best-UI pass (same HTML/features — refined look only)
+           ============================================================ */
+        :root { --sidebar-bg: #0c0e12; }
+        [data-theme="light"] { --sidebar-bg: #f9f9f9; }
+        ::selection { background: var(--accent-light); }
+        button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible {
+            outline: 2px solid var(--accent); outline-offset: 2px;
+        }
+        .chat-sidebar { background: var(--sidebar-bg); width: 272px; padding: 14px 12px; }
+        .chat-history::-webkit-scrollbar { width: 5px; }
+        .chat-history::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+        .chat-history::-webkit-scrollbar-track { background: transparent; }
+        .sidebar-avatar { border-radius: 10px; }
+        .chat-header { padding: 8px 14px; gap: 8px; }
+        .chat-header .btn { border-radius: 999px; }
+        .message .text { font-size: 15px; }
+        .empty-state svg { width: 72px; height: 72px; padding: 16px; border-radius: 50%; background: var(--bg-tertiary); color: var(--text-secondary); opacity: 1; box-sizing: border-box; }
+        .chat-input-wrapper { border-radius: 28px; }
+        .chat-input-wrapper textarea { font-size: 15px; }
+        /* Dashboard (welcome) screen: wide container so pie/bar charts and
+           tables breathe; content scrolls instead of clipping at the top. */
+        .screen-welcome { justify-content: flex-start; overflow: hidden; padding: 0; }
+        .welcome-container { width: 100%; max-width: none; height: 100%; margin: 0; border: none; border-radius: 0; box-shadow: none; }
+        .welcome-header { padding: 28px 32px 22px; text-align: left; }
+        .dashboard-back { margin-bottom: 14px; }
+        #dashboardCharts .chart-grid { grid-template-columns: repeat(auto-fit, minmax(440px, 1fr)); align-items: start; gap: 12px; margin: 0 0 16px; }
+        #dashboardCharts .chart { padding: 12px 12px 8px; }
+        #dashboardCharts .chart svg { max-width: none; max-height: none; }
+        #screenWelcome .stats-grid { margin-bottom: 16px; }
+        #screenWelcome .summary-card { margin-bottom: 16px; }
+        .all-records-wrapper { max-height: 520px; overflow: auto; margin-bottom: 12px; }
+        .welcome-header .company-name { font-size: 26px; letter-spacing: -0.02em; }
+        .welcome-body { padding: 24px 32px; }
+        .stat-card { border-radius: 14px; background: var(--bg-secondary); padding: 18px 14px; }
+        .stat-card .value { font-size: 22px; letter-spacing: -0.01em; }
+        .summary-card, .questions-card { border-radius: 14px; }
+        .question-item { border-radius: 12px; }
+        #dashboardCharts .chart { border-radius: 16px; }
+        @media (max-width: 1280px) {
+            .provider-badge { display: none; }
+        }
+        @media (max-width: 1100px) {
+            .chat-header-right .btn span { display: none; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            * { animation: none !important; transition: none !important; }
+        }
+
+        /* Navbar empty (theme only); model/provider live in the composer bar.
+           Sidebar top = company brand row (ChatGPT-style). */
+        .chat-header { justify-content: flex-end; min-height: 52px; }
+        .sidebar-brand { display: flex; align-items: center; gap: 6px; }
+        .sidebar-company { flex: 1; min-width: 0; justify-content: flex-start; font-family: var(--font-sans); }
+        .sidebar-company #chatCompanyName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .sidebar-company svg { flex-shrink: 0; }
+        .sidebar-reopen { display: none; }
+        .screen-chat.sidebar-collapsed .sidebar-reopen {
+            display: flex; position: fixed; top: 10px; left: 12px; z-index: 950;
+            width: 36px; height: 36px; border-radius: 50%; align-items: center; justify-content: center;
+            background: var(--bg-secondary); border: 1px solid var(--border); color: var(--text-secondary);
+            cursor: pointer; box-shadow: var(--shadow-sm);
+        }
+        .sidebar-reopen:hover { color: var(--text-primary); border-color: var(--border-hover); }
+        .chat-input-wrapper { flex-direction: column; align-items: stretch; gap: 2px; padding: 10px 10px 8px 14px; }
+        .chat-input-wrapper textarea { width: 100%; }
+        .composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 2px; }
+        .composer-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap; }
+        .composer-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+        .model-menu { top: auto; bottom: calc(100% + 8px); }
+        .provider-badge { display: inline-flex; }
+        @media (max-width: 640px) {
+            .provider-badge { display: none; }
+        }
+
+        /* Chat panel palette (ChatGPT-like warm neutrals, scoped to the
+           chat screen only — settings/welcome screens keep their theme).
+           Children resolve var(--bg-*) from these inherited values. */
+        .screen-chat {
+            --bg-primary: #212121;
+            --bg-secondary: #2b2b2d;
+            --bg-tertiary: #353537;
+            --bg-card: #2b2b2d;
+            --border: #3d3d40;
+            --border-hover: #55555a;
+            --text-primary: #ececec;
+            --text-secondary: #b8b8b8;
+            --text-muted: #8f8f94;
+            --accent: #5b9cf5;
+            --accent-hover: #7ab3ff;
+            --accent-light: #1d2f4d;
+            --sidebar-bg: #171717;
+            background: var(--bg-primary);
+        }
+        [data-theme="light"] .screen-chat {
+            --bg-primary: #ffffff;
+            --bg-secondary: #f4f4f4;
+            --bg-tertiary: #ececec;
+            --bg-card: #ffffff;
+            --border: #e3e3e3;
+            --border-hover: #cfcfcf;
+            --text-primary: #0d0d0d;
+            --text-secondary: #5d5d5d;
+            --text-muted: #909090;
+            --accent: #2563eb;
+            --accent-hover: #1d4ed8;
+            --accent-light: #e8f0fe;
+            --sidebar-bg: #f9f9f9;
+        }
+
+        /* Login page: simple and clean — narrow card, plain header,
+           normal side-by-side buttons (no glow/chips/pills). */
+        #screenLogin { overflow: hidden; }
+        #screenLogin .settings-container { max-width: 400px; max-height: calc(100vh - 48px); border-radius: 16px; overflow: hidden; }
+        #screenLogin .settings-header { padding: 24px 24px 4px; border-bottom: none; }
+        #screenLogin .settings-body { padding: 8px 24px 24px; overflow: hidden; }
+        #screenLogin input[type="text"], #screenLogin input[type="password"] { border-radius: 10px; padding: 11px 12px; font-size: 14px; }
+        #screenLogin .btn-group { margin-top: 16px; padding-top: 0; border-top: none; }
+        #screenLogin .btn-group .btn { flex: 1; }
+        #screenLogin .btn-primary { background: #4ade80; color: #14532d; }
+        #screenLogin .btn-primary:hover:not(:disabled) { background: #22c55e; color: #052e16; }
+
+        /* New Chat / Upgrade / Admin backgrounds: neutral (no blue fill),
+           matching the warm chat palette; modals aligned to the same. */
+        .chat-new-btn { background: var(--text-primary); color: var(--bg-primary); border: none; }
+        .chat-new-btn:hover { background: var(--text-primary); opacity: 0.88; }
+        .upgrade-pill { background: var(--bg-tertiary); border-color: transparent; color: var(--text-primary); }
+        .upgrade-pill:hover { border-color: var(--border-hover); color: var(--text-primary); }
+        #sidebarAdminNav { background: var(--accent-light); color: var(--accent); }
+        #sidebarAdminNav:hover { background: var(--accent-light); color: var(--accent); border-color: var(--border-hover); }
+        #sidebarAdminNav svg { color: var(--accent); }
+        .modal-overlay {
+            --bg-primary: #212121; --bg-secondary: #2b2b2d; --bg-tertiary: #353537;
+            --bg-card: #2b2b2d; --border: #3d3d40; --border-hover: #55555a;
+            --text-primary: #ececec; --text-secondary: #b8b8b8; --text-muted: #8f8f94;
+            --accent: #5b9cf5; --accent-hover: #7ab3ff; --accent-light: #1d2f4d;
+        }
+        [data-theme="light"] .modal-overlay {
+            --bg-primary: #ffffff; --bg-secondary: #f4f4f4; --bg-tertiary: #ececec;
+            --bg-card: #ffffff; --border: #e3e3e3; --border-hover: #cfcfcf;
+            --text-primary: #0d0d0d; --text-secondary: #5d5d5d; --text-muted: #909090;
+            --accent: #2563eb; --accent-hover: #1d4ed8; --accent-light: #e8f0fe;
+        }
+
+        /* Sidebar matching pass: ONE row system everywhere (same height,
+           radius, hover fill), seamless with the chat panel background —
+           no special tints/fills on individual rows. */
+        .chat-sidebar { background: var(--bg-primary); }
+        .sidebar-company { background: transparent; border: none; border-radius: 8px; padding: 8px 10px; }
+        .sidebar-company:hover { background: var(--bg-secondary); border-color: transparent; }
+        .chat-sidebar-top { margin-top: 2px; }
+        .chat-new-btn { justify-content: flex-start; width: 100%; padding: 8px 10px; background: transparent; color: var(--text-primary); border: none; border-radius: 8px; font-size: 13px; font-weight: 500; }
+        .chat-new-btn:hover { background: var(--bg-secondary); opacity: 1; }
+        .chat-new-btn { color: #ffffff; }
+        [data-theme="light"] .chat-new-btn { color: var(--text-primary); }
+        .sidebar-nav-item:hover, .chat-history-item:hover, .sidebar-user-card:hover { background: var(--bg-secondary); }
+        .sidebar-nav-item.active, .chat-history-item.active { background: var(--bg-secondary); border-color: transparent; }
+        #sidebarAdminNav { background: transparent; color: var(--text-secondary); }
+        #sidebarAdminNav:hover { background: var(--bg-secondary); color: var(--text-primary); }
+        #sidebarAdminNav svg { color: inherit; }
+        .chat-history-search { background: transparent; border: none; padding: 8px 10px; border-radius: 8px; }
+        .chat-history-search:hover, .chat-history-search:focus-within { background: var(--bg-secondary); }
+        .chat-history-search svg { width: 16px; height: 16px; flex-shrink: 0; }
+        .chat-history-group-label { font-size: 12px; text-transform: none; letter-spacing: 0; font-weight: 500; padding: 14px 10px 6px; }
+        .sidebar-avatar { background: var(--text-primary); color: var(--bg-primary); border-radius: 50%; }
+        .sidebar-user-card { border-radius: 8px; padding: 6px 8px; }
+        /* ChatGPT-style sidebar scroll: top/bottom fixed, only chat list scrolls. */
+        .chat-sidebar { height: 100%; min-height: 0; }
+        .sidebar-brand, .chat-sidebar-top, .sidebar-nav, .chat-history-search, .sidebar-user { flex-shrink: 0; }
+        .chat-history { flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: #9a9a9a transparent; -webkit-overflow-scrolling: touch; }
+        .chat-history::-webkit-scrollbar { width: 8px; }
+        .chat-history::-webkit-scrollbar-thumb { background: #9a9a9a; border-radius: 4px; }
+        .chat-history::-webkit-scrollbar-thumb:hover { background: #6f6f6f; }
+        .chat-history::-webkit-scrollbar-track { background: transparent; }
+        .chat-history-item, .chat-history-group-label, .chat-history-empty { flex-shrink: 0; }
+        .upgrade-pill { background: transparent; border: 1px solid var(--border); color: var(--text-secondary); }
+        .upgrade-pill:hover { background: transparent; border-color: var(--border-hover); color: var(--text-primary); }
 
         /* ============================================================
            Modals
@@ -699,6 +1024,18 @@
 <body>
     <div class="toast-container" id="toastContainer"></div>
 
+    <!-- ChatGPT-style history item menu (Rename / Delete), positioned by JS -->
+    <div class="chat-item-menu hidden" id="chatItemMenu" role="menu" aria-label="Chat options">
+        <button type="button" class="chat-item-menu-item" role="menuitem" onclick="renameChatFromMenu()">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+            Rename
+        </button>
+        <button type="button" class="chat-item-menu-item danger" role="menuitem" onclick="deleteChatFromMenu()">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+            Delete
+        </button>
+    </div>
+
     <!-- SCREEN 1: Settings -->
     <div class="screen screen-settings active" id="screenSettings">
         <div class="settings-container">
@@ -781,6 +1118,18 @@
                                 <div class="label">Setting Result (Auto-generated Final URL)</div>
                                 <div class="result" id="finalUrl" contenteditable="true" spellcheck="false"></div>
                             </div>
+                        </div>
+                    </div>
+
+                    <div class="section">
+                        <h2 class="section-title">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                            Actions
+                        </h2>
+                        <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                            <button type="button" class="btn btn-secondary" onclick="refreshData()">Refresh data</button>
+                            <button type="button" class="btn btn-secondary" onclick="clearCache(); return false;">Clear cache</button>
+                            <button type="button" class="btn btn-secondary" id="sidebarAdminNav" style="display:none; background: var(--bg-tertiary); color: var(--text-primary); border-color: var(--border);" onclick="openAdminModal()">Admin approvals</button>
                         </div>
                     </div>
 
@@ -932,6 +1281,7 @@
     <div class="screen screen-welcome" id="screenWelcome">
         <div class="welcome-container">
             <div class="welcome-header">
+                <button type="button" class="btn btn-secondary btn-sm dashboard-back" onclick="openChatPanel()">← Back to Chat</button>
                 <h1 class="company-name" id="welcomeCompanyName">Company Name</h1>
                 <div class="status">Connected</div>
             </div>
@@ -941,22 +1291,22 @@
                     <!-- Populated by JS -->
                 </div>
 
-                <div class="summary-card">
-                    <h3>Data Summary</h3>
-                    <p id="dataSummary">Loading...</p>
+                <!-- All-data dashboard: pie/bar charts + tables from the API dataset -->
+                <div id="dashboardCharts"></div>
+                <div id="dashboardTables" class="dashboard-tables"></div>
+                <p class="dashboard-note hidden" id="dashboardNote"></p>
+
+                <!-- Pura API data: saare records, saare columns -->
+                <div class="summary-card" id="allRecordsCard">
+                    <h3>All Records</h3>
+                    <p class="input-hint" id="allRecordsStatus"></p>
+                    <div class="table-wrapper all-records-wrapper"><table>
+                        <thead id="allRecordsHead"></thead>
+                        <tbody id="allRecordsBody"></tbody>
+                    </table></div>
+                    <button type="button" class="btn btn-secondary btn-sm" id="loadAllRecordsBtn" onclick="loadAllDashboardRecords()">Load all records</button>
                 </div>
 
-                <div class="questions-card">
-                    <h3>Suggested Questions</h3>
-                    <div class="questions-list" id="questionsList">
-                        <!-- Populated by JS -->
-                    </div>
-                </div>
-            </div>
-
-            <div class="welcome-footer">
-                <button class="btn btn-primary btn-lg" onclick="goToChat()">Start Chat</button>
-                <a href="#" class="link" onclick="showScreen('settings'); return false;">Change Settings</a>
             </div>
         </div>
     </div>
@@ -965,50 +1315,78 @@
     <div class="screen screen-chat" id="screenChat">
         <!-- Chat history sidebar (ChatGPT-style) -->
         <aside class="chat-sidebar" id="chatSidebar">
-            <div class="chat-sidebar-top">
-                <button type="button" class="btn btn-secondary btn-sm sidebar-toggle" onclick="toggleSidebar()" title="Hide sidebar" aria-label="Hide sidebar">
+            <div class="sidebar-brand">
+                <button type="button" class="company-badge sidebar-company" id="chatCompanyBadge" onclick="showConfigSwitcher()" title="Switch company / API">
+                    <span class="dot"></span>
+                    <span id="chatCompanyName">Company</span>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+                </button>
+                <button type="button" class="btn btn-ghost btn-sm sidebar-toggle" onclick="toggleSidebar()" title="Hide sidebar" aria-label="Hide sidebar">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
                 </button>
+            </div>
+            <div class="chat-sidebar-top">
                 <button type="button" class="btn btn-primary btn-sm chat-new-btn" onclick="newChat()">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg> New Chat
                 </button>
             </div>
+            <nav class="sidebar-nav" id="sidebarNav" aria-label="Dashboard">
+                <button type="button" class="sidebar-nav-item" data-nav="dashboard" onclick="openDashboard()">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+                    Dashboard
+                </button>
+                <button type="button" class="sidebar-nav-item active" data-nav="chat" onclick="openChatPanel()">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                    Chat
+                </button>
+                <button type="button" class="sidebar-nav-item" data-nav="settings" onclick="openSettingsPanel()">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                    Settings
+                </button>
+            </nav>
             <div class="chat-history-search">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
                 <input type="text" id="chatHistorySearch" placeholder="Search chats..." oninput="renderSidebar()">
             </div>
             <div class="chat-history" id="chatHistory" aria-label="Chat history"></div>
+            <!-- Bottom-left user card: username + Free plan + Upgrade (ChatGPT-style) -->
+            <div class="sidebar-user" id="sidebarUser">
+                <div class="sidebar-user-card" id="sidebarUserCard" role="button" tabindex="0" onclick="toggleUserMenu(event)" aria-haspopup="menu" aria-expanded="false" title="Account menu">
+                    <span class="sidebar-avatar" id="sidebarAvatar">U</span>
+                    <span class="sidebar-user-meta">
+                        <span class="sidebar-username" id="sidebarUsername">User</span>
+                        <span class="sidebar-plan" id="sidebarPlan">Free plan</span>
+                    </span>
+                    <button type="button" class="upgrade-pill" id="upgradePill" onclick="event.stopPropagation(); openUpgradeModal();">Upgrade</button>
+                    <span class="sidebar-user-dots" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></span>
+                </div>
+                <div class="user-menu hidden" id="userMenu" role="menu" aria-label="Account menu">
+                    <div class="user-menu-head">
+                        <div class="um-name" id="userMenuName">User</div>
+                        <div class="um-plan" id="userMenuPlan">Free plan</div>
+                    </div>
+                    <button type="button" class="user-menu-item" onclick="closeUserMenu(); openQuotaModal();">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
+                        My daily usage
+                    </button>
+                    <button type="button" class="user-menu-item" onclick="closeUserMenu(); openUpgradeModal();">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01z"/></svg>
+                        Upgrade plan
+                    </button>
+                    <button type="button" class="user-menu-item danger" onclick="closeUserMenu(); logout();">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 22 12 16 7"/><line x1="22" y1="12" x2="10" y2="12"/></svg>
+                        Log out
+                    </button>
+                </div>
+            </div>
         </aside>
+        <button type="button" class="sidebar-reopen" id="sidebarReopen" onclick="toggleSidebar()" title="Open sidebar" aria-label="Open sidebar">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+        </button>
         <div class="chat-app">
         <header class="chat-header">
-            <div class="chat-header-left">
-                <button type="button" class="btn btn-secondary btn-sm sidebar-toggle sidebar-show" onclick="toggleSidebar()" title="Show sidebar" aria-label="Show sidebar">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
-                </button>
-                <div class="company-badge" id="chatCompanyBadge" onclick="showConfigSwitcher()">
-                    <span class="dot"></span>
-                    <span id="chatCompanyName">Company</span>
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
-                </div>
-                <span class="provider-badge" id="providerBadge" title="LLM provider serving this chat — auto-switches to the next provider on errors">Provider: auto</span>
-            </div>
             <div class="chat-header-right">
-                <div class="header-control">
-                    <label for="asOfDate">As of</label>
-                    <input type="date" id="asOfDate" onchange="updateAsOfDate()">
-                </div>
-                <button class="btn btn-secondary btn-sm" onclick="refreshData()">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
-                </button>
-                <button class="btn btn-secondary btn-sm" onclick="newChat()">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
-                    <span>New Chat</span>
-                </button>
-                <button class="btn btn-ghost btn-sm" onclick="logout()" title="Logout">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 22 12 16 7"/><line x1="22" y1="12" x2="10" y2="12"/></svg>
-                    <span>Logout</span>
-                </button>
-                <button class="btn btn-ghost btn-sm" onclick="toggleTheme()">
+                <button class="btn btn-ghost btn-sm" onclick="toggleTheme()" title="Toggle theme" aria-label="Toggle theme">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" id="themeIconSun"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" id="themeIconMoon" style="display:none;"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
                 </button>
@@ -1019,7 +1397,7 @@
             <div class="chat-messages" id="chatMessages">
                 <div class="empty-state" id="emptyState">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-                    <h3>Start a conversation</h3>
+                    <h3>How can I help?</h3>
                     <p>Ask anything about your company data — balances, statements, trends, comparisons, financial reports, and more.</p>
                 </div>
             </div>
@@ -1027,21 +1405,43 @@
             <div class="chat-suggestions" id="chatSuggestions" aria-label="Suggested questions"></div>
 
             <div class="chat-input-area">
+                <div class="quota-banner hidden" id="quotaBanner" role="status">
+                    <span id="quotaBannerText">Daily limit reached.</span>
+                    <button type="button" class="btn btn-primary btn-sm" id="quotaRequestBtn" onclick="requestQuotaPermission()">Request permission from administration</button>
+                </div>
                 <div class="chat-input-wrapper">
                     <textarea id="chatInput" placeholder="Ask about balances, statements, trends, comparisons... (Enter to send, Shift+Enter for new line)" onkeydown="handleInputKeydown(event)"></textarea>
-                    <button class="chat-input-btn" id="voiceBtn" onclick="toggleVoice()" title="Voice input">
-                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
-                    </button>
-                    <!-- Send button; becomes a square Stop in the same slot while generating -->
-                    <button class="chat-input-btn secondary" id="sendBtn" onclick="onSendOrStop()" aria-label="Send message" title="Send">
-                        <svg id="sendIcon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
-                        <svg id="stopIcon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display:none;"><rect x="6" y="6" width="12" height="12" rx="1" fill="currentColor" stroke="none"/></svg>
-                    </button>
+                    <div class="composer-bar">
+                        <div class="composer-left">
+                            <div class="model-picker-wrap">
+                                <button type="button" class="model-btn" id="modelBtn" onclick="toggleModelMenu(event)" aria-haspopup="menu" aria-expanded="false" title="Chat model — applies to your next message">
+                                    <span class="model-btn-label" id="modelBtnLabel">Model</span>
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+                                </button>
+                                <div class="model-menu hidden" id="modelMenu" role="menu" aria-label="Chat models">
+                                    <div class="model-menu-head">Model</div>
+                                    <div id="modelMenuList"><div class="model-menu-empty">Loading models…</div></div>
+                                </div>
+                            </div>
+                            <span class="provider-badge" id="providerBadge" title="Auto-switching provider serving this chat — errors par next provider par switch hota hai">Auto</span>
+                        </div>
+                        <div class="composer-actions">
+                            <button class="chat-input-btn" id="voiceBtn" onclick="toggleVoice()" title="Voice input">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+                            </button>
+                            <!-- Send button; becomes a square Stop in the same slot while generating -->
+                            <button class="chat-input-btn secondary" id="sendBtn" onclick="onSendOrStop()" aria-label="Send message" title="Send">
+                                <svg id="sendIcon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+                                <svg id="stopIcon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display:none;"><rect x="6" y="6" width="12" height="12" rx="1" fill="currentColor" stroke="none"/></svg>
+                            </button>
+                        </div>
+                    </div>
                 </div>
                 <div class="input-hints">
                     <span>Enter = Send</span>
                     <span>Shift+Enter = New line</span>
                     <span>🎤 = Voice</span>
+                    <span class="quota-chip" id="quotaChip" style="display:none;" title="Your questions today — click for details" onclick="openQuotaModal()">—</span>
                 </div>
             </div>
         </main>
@@ -1134,6 +1534,98 @@
         </div>
     </div>
 
+    <!-- MODAL: My daily usage (question quota) -->
+    <div class="modal-overlay" id="modalQuota" onclick="closeModal(event, 'modalQuota')">
+        <div class="modal" onclick="event.stopPropagation()">
+            <div class="modal-header">
+                <h2>My daily usage</h2>
+                <button class="modal-close" onclick="closeModal(null, 'modalQuota')"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+            </div>
+            <div class="modal-body">
+                <div class="test-result" style="margin-bottom:16px;">
+                    <div class="row"><span class="label">Questions asked today</span><span class="value" id="quotaUsed">—</span></div>
+                    <div class="row"><span class="label">Daily limit</span><span class="value" id="quotaLimitText">—</span></div>
+                    <div class="row"><span class="label">Extra granted by admin</span><span class="value" id="quotaGranted">—</span></div>
+                    <div class="row"><span class="label">Remaining today</span><span class="value" id="quotaRemaining">—</span></div>
+                </div>
+                <p style="color: var(--text-secondary); font-size: 13px; line-height: 1.7;" id="quotaModalNote">
+                    Limit khatm hone par aap administration se permission maang sakte hain — admin approve karega tabhi aage questions chalenge.
+                </p>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal(null, 'modalQuota')">Close</button>
+                <button class="btn btn-primary" id="quotaModalRequestBtn" onclick="requestQuotaPermission()">Request permission from administration</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL: Admin approvals (question quota) -->
+    <div class="modal-overlay" id="modalAdmin" onclick="closeModal(event, 'modalAdmin')">
+        <div class="modal" style="max-width: 720px;" onclick="event.stopPropagation()">
+            <div class="modal-header">
+                <h2>Admin approvals — daily questions</h2>
+                <button class="modal-close" onclick="closeModal(null, 'modalAdmin')"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+            </div>
+            <div class="modal-body">
+                <h3 style="font-size: 13px; font-weight: 600; color: var(--text-secondary); margin-bottom: 12px; text-transform: uppercase;">Pending requests</h3>
+                <div id="adminPendingList"><div class="model-menu-empty">Loading…</div></div>
+                <h3 style="font-size: 13px; font-weight: 600; color: var(--text-secondary); margin: 20px 0 12px; text-transform: uppercase;">Set daily limit</h3>
+                <div class="admin-limit-row">
+                    <div class="field-group">
+                        <label for="adminGlobalLimit">Limit for everyone (0 = unlimited)</label>
+                        <input type="number" id="adminGlobalLimit" min="0" step="1" placeholder="15" style="width: 140px;">
+                    </div>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="setGlobalLimit()">Set global limit</button>
+                </div>
+                <div class="admin-limit-row">
+                    <div class="field-group">
+                        <label for="adminLimitUser">Username</label>
+                        <input type="text" id="adminLimitUser" placeholder="e.g. ram" style="width: 180px;">
+                    </div>
+                    <div class="field-group">
+                        <label for="adminLimitValue">That user's daily limit</label>
+                        <input type="number" id="adminLimitValue" min="0" step="1" placeholder="15" style="width: 140px;">
+                    </div>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="setUserLimit()">Set user limit</button>
+                </div>
+                <h3 style="font-size: 13px; font-weight: 600; color: var(--text-secondary); margin: 20px 0 12px; text-transform: uppercase;">Recent decisions</h3>
+                <div id="adminDecidedList"><div class="model-menu-empty">No decisions yet.</div></div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal(null, 'modalAdmin')">Close</button>
+                <button class="btn btn-primary" onclick="loadAdminRequests()">Refresh requests</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL: Upgrade plan (Free tier — self-hosted providers) -->
+    <div class="modal-overlay" id="modalUpgrade" onclick="closeModal(event, 'modalUpgrade')">
+        <div class="modal" onclick="event.stopPropagation()">
+            <div class="modal-header">
+                <h2>Upgrade plan</h2>
+                <button class="modal-close" onclick="closeModal(null, 'modalUpgrade')"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+            </div>
+            <div class="modal-body">
+                <div class="test-result" style="margin-bottom:16px;">
+                    <div class="row"><span class="label">Current plan</span><span class="value" id="upgradeCurrentPlan">Free</span></div>
+                    <div class="row"><span class="label">Signed in as</span><span class="value" id="upgradeUsername">User</span></div>
+                    <div class="row"><span class="label">Configured providers</span><span class="value" id="upgradeProviderInfo">—</span></div>
+                    <div class="row"><span class="label">Default model</span><span class="value" id="upgradeDefaultModel">—</span></div>
+                </div>
+                <p style="color: var(--text-secondary); font-size: 13px; line-height: 1.7;">
+                    This is a self-hosted app on the <strong>Free</strong> plan — there is no subscription or
+                    payment here, and your API keys stay on the server. To “upgrade”, add a stronger model
+                    or extra providers (auto-switch failover included) in API Settings; usage is billed by
+                    that provider, not by this app.
+                </p>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal(null, 'modalUpgrade')">Cancel</button>
+                <button class="btn btn-primary" onclick="closeModal(null, 'modalUpgrade'); openSettingsPanel();">Configure providers</button>
+            </div>
+        </div>
+    </div>
+
     <script>
         // ============================================================
         // State Management
@@ -1152,6 +1644,13 @@
             currentGlDesc: '',
             // Login state (myoms-verified via POST /api/login; password not stored; no local user session).
             login: null,
+            // Header model picker selection ("<provider_index>|<model>" from
+            // GET /api/chat/models); '' = server default model. Persisted locally.
+            selectedModel: localStorage.getItem('chat_model') || '',
+            models: [],
+            isAdmin: false,
+            quota: null,
+            quotaPending: false,
             theme: localStorage.getItem('theme') || 'dark'
         };
 
@@ -1247,6 +1746,8 @@
             document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
             $(`screen${screenName.charAt(0).toUpperCase() + screenName.slice(1)}`).classList.add('active');
             state.currentScreen = screenName;
+            if (typeof syncSidebarNav === 'function') syncSidebarNav();
+            if (typeof saveUiState === 'function') saveUiState();
         }
 
         // Remove the previous company's cached name/state (in-memory state, hidden
@@ -1678,6 +2179,8 @@
             // Config is saved by server even if data couldn't load. `data.success`
             // (saved) + `load_result` are distinct.
             if (data.success) {
+                const prevConfigId = state.currentConfigId || '';
+                const prevDb = (state.currentDb || '').trim();
                 state.currentConfigId = data.config_id;
                 state.currentDb = payload.database || state.currentDb;
                 loadConfigs();
@@ -1695,8 +2198,30 @@
                     $('configSaveResult').textContent = message;
                     showToast(message, 'error');
                 }
-                // After API Settings, ALWAYS show login screen before continuing.
-                showScreen('login');
+                // Same database + already logged in: stay in the app (chat)
+                // instead of bouncing to the login/front page on every save.
+                // A changed database (or a fresh, not-logged-in visit) still
+                // goes through login, which re-detects db/API for the new source.
+                const sameDb = !!prevDb && payload.database.trim().toLowerCase() === prevDb.toLowerCase();
+                let loggedIn = !!(state.login && state.login.UserName);
+                if (!loggedIn) {
+                    try {
+                        const meRes = await fetch('/api/me');
+                        if (meRes.ok) {
+                            const me = await meRes.json().catch(() => ({}));
+                            if (me.username) { state.login = { UserName: me.username }; loggedIn = true; }
+                        }
+                    } catch (e) { /* not logged in */ }
+                }
+                if (sameDb && loggedIn && loadResult?.success) {
+                    // Config changed on save: drop the previous API's
+                    // conversation so chat starts fresh on the newly loaded
+                    // data — no browser refresh needed for the data to appear.
+                    if (data.config_id !== prevConfigId) newChat();
+                    openChatPanel();
+                } else {
+                    showScreen('login');
+                }
             } else {
                 // Save itself failed (not just data load).
                 $('configSaveResult').textContent = data.error || 'Save failed';
@@ -1736,6 +2261,8 @@
             }
             // Keep only the username in memory; NEVER keep the password; no local user session is created.
             state.login = { UserName: userName };
+            try { localStorage.setItem('chat_username', userName); } catch (e) {}
+            if (typeof renderUserCard === 'function') renderUserCard();
             // Fresh login: remove the OLD company's cached name everywhere first
             // (state, hidden field, UI elements, browser storage). The config just
             // saved for this domain/db (Save step before login) is the new login's
@@ -1762,21 +2289,38 @@
                 timeout: parseInt(($('timeout') && $('timeout').value)) || 30
             };
 
-            let willFetch = false;
+            // Fast path: this config's data is already loaded on the server
+            // (loaded during Settings save, or kept by same-database reuse).
+            // Probing + refreshing would fetch the whole upstream dataset
+            // twice — minutes on big APIs — for no new information. Only when
+            // nothing is loaded do we probe + fetch below.
+            let alreadyLoaded = false;
             try {
-                // /api/config/test probes THIS exact API+db (no env override).
-                const testRes = await fetch('/api/config/test', {
-                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(probePayload)
-                });
-                const testData = await testRes.json().catch(() => ({ success: false }));
-                willFetch = !!(testData && testData.success);
-                if (willFetch) {
-                    $('loginResult').textContent = `Detected db: ${db} · API: ${apiName} · ${Number(testData.record_count || 0).toLocaleString()} records. Fetching…`;
-                } else {
-                    $('loginResult').textContent = `Detected db: ${db} · API: ${apiName} · probe failed: ${testData.error || 'unknown'}`;
+                const sumRes = await fetch('/api/data/summary' + (state.currentConfigId ? '?config_id=' + encodeURIComponent(state.currentConfigId) : ''), { cache: 'no-store' });
+                const sumData = await sumRes.json().catch(() => ({}));
+                alreadyLoaded = !!(sumRes.ok && !sumData.error && Number(sumData.record_count || 0) > 0);
+                if (alreadyLoaded) {
+                    $('loginResult').textContent = `Detected db: ${db} · API: ${apiName} · ${Number(sumData.record_count || 0).toLocaleString()} records (already loaded).`;
                 }
-            } catch (err) {
-                $('loginResult').textContent = `Detected db: ${db} · API: ${apiName} · probe error: ${err.message}`;
+            } catch (err) { /* fall through to probe + fetch */ }
+
+            let willFetch = false;
+            if (!alreadyLoaded) {
+                try {
+                    // /api/config/test probes THIS exact API+db (no env override).
+                    const testRes = await fetch('/api/config/test', {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(probePayload)
+                    });
+                    const testData = await testRes.json().catch(() => ({ success: false }));
+                    willFetch = !!(testData && testData.success);
+                    if (willFetch) {
+                        $('loginResult').textContent = `Detected db: ${db} · API: ${apiName} · ${Number(testData.record_count || 0).toLocaleString()} records. Fetching…`;
+                    } else {
+                        $('loginResult').textContent = `Detected db: ${db} · API: ${apiName} · probe failed: ${testData.error || 'unknown'}`;
+                    }
+                } catch (err) {
+                    $('loginResult').textContent = `Detected db: ${db} · API: ${apiName} · probe error: ${err.message}`;
+                }
             }
 
             if (willFetch) {
@@ -1958,20 +2502,103 @@
                 `).join('');
                 $('statsGrid').innerHTML = statsHtml;
 
-                // Summary
-                $('dataSummary').textContent = data.summary;
-
-                // Questions
-                $('questionsList').innerHTML = data.suggested_questions.map(q => `
-                    <div class="question-item" onclick="setChatInput('${escapeHtml(q).replace(/'/g, "\\'")}')">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-                        ${escapeHtml(q)}
-                    </div>
-                `).join('');
+                // All-data dashboard (KPIs + pie/bar charts + tables) from the API dataset.
+                await loadDashboard();
             } catch (error) {
                 console.error('Failed to load welcome data:', error);
                 showToast(`Could not load the welcome summary: ${error.message}`, 'error');
+                // Dashboard screen must still try to show API dashboard data.
+                await loadDashboard();
             }
+        }
+
+        // Dashboard: KPIs replace the summary stats when available; charts
+        // reuse the chat chart renderer; tables reuse the message table styles.
+        async function loadDashboard() {
+            try {
+                const url = '/api/data/dashboard' + (state.currentConfigId ? '?config_id=' + encodeURIComponent(state.currentConfigId) : '');
+                const res = await fetch(url, { cache: 'no-store' });
+                const noteEl = $('dashboardNote');
+                if (!res.ok) {
+                    if (noteEl) { noteEl.textContent = `Dashboard data could not be loaded (HTTP ${res.status}). Refresh the data and try again.`; noteEl.classList.remove('hidden'); }
+                    return;
+                }
+                const d = await res.json();
+                if (!d || d.error) {
+                    if (noteEl) { noteEl.textContent = `Dashboard data unavailable: ${d && d.error ? d.error : 'no data'}`; noteEl.classList.remove('hidden'); }
+                    return;
+                }
+                if (d.company_name) {
+                    const wcEl = $('welcomeCompanyName');
+                    if (wcEl) wcEl.textContent = d.company_name;
+                }
+                if (Array.isArray(d.kpis) && d.kpis.length) {
+                    $('statsGrid').innerHTML = d.kpis.map(k => `
+                        <div class="stat-card">
+                            <div class="value">${escapeHtml(String(k.value ?? ''))}</div>
+                            <div class="label">${escapeHtml(k.label || '')}</div>
+                        </div>`).join('');
+                }
+                const chartsEl = $('dashboardCharts');
+                if (chartsEl) chartsEl.innerHTML = renderCharts(d.charts || []);
+                renderDashboardTables(d.tables || []);
+                const note = $('dashboardNote');
+                if (note) {
+                    if (d.note) { note.textContent = d.note; note.classList.remove('hidden'); }
+                    else note.classList.add('hidden');
+                }
+            } catch (e) {
+                console.error('Dashboard load failed:', e);
+                const noteEl2 = $('dashboardNote');
+                if (noteEl2) { noteEl2.textContent = 'Dashboard data could not be loaded — check the connection and try again.'; noteEl2.classList.remove('hidden'); }
+            }
+        }
+
+        // Pura API data: every loaded record, all columns (chunked render so
+        // a big dataset does not freeze the page while building the table).
+        async function loadAllDashboardRecords() {
+            const headEl = $('allRecordsHead'), bodyEl = $('allRecordsBody'), statusEl = $('allRecordsStatus');
+            if (!headEl || !bodyEl) return;
+            if (statusEl) statusEl.textContent = 'Loading records…';
+            try {
+                const url = '/api/data/dashboard/records' + (state.currentConfigId ? '?config_id=' + encodeURIComponent(state.currentConfigId) : '');
+                const res = await fetch(url, { cache: 'no-store' });
+                const d = await res.json().catch(() => ({}));
+                if (!res.ok || d.error) {
+                    if (statusEl) statusEl.textContent = `Could not load all records: ${d.error || ('HTTP ' + res.status)}`;
+                    return;
+                }
+                const cols = d.columns || [];
+                const rows = d.rows || [];
+                headEl.innerHTML = '<tr>' + cols.map(c => `<th>${escapeHtml(c)}</th>`).join('') + '</tr>';
+                bodyEl.innerHTML = '';
+                const rowHtml = (r) => '<tr>' + cols.map((c, i) => `<td>${escapeHtml(r[i] ?? '')}</td>`).join('') + '</tr>';
+                for (let i = 0; i < rows.length; i += 1000) {
+                    bodyEl.insertAdjacentHTML('beforeend', rows.slice(i, i + 1000).map(rowHtml).join(''));
+                    if (statusEl) statusEl.textContent = `Loading records… ${Math.min(i + 1000, rows.length).toLocaleString()} / ${rows.length.toLocaleString()}`;
+                    await new Promise(r => setTimeout(r, 0));
+                }
+                if (statusEl) statusEl.textContent = `${rows.length.toLocaleString()} records`;
+                const btn = $('loadAllRecordsBtn');
+                if (btn) btn.style.display = 'none';
+            } catch (e) {
+                if (statusEl) statusEl.textContent = 'Could not load all records — check the connection and try again.';
+            }
+        }
+
+        function renderDashboardTables(tables) {
+            const el = $('dashboardTables');
+            if (!el) return;
+            if (!Array.isArray(tables) || !tables.length) { el.innerHTML = ''; return; }
+            el.innerHTML = tables.map(t => `
+                <div class="summary-card">
+                    <h3>${escapeHtml(t.title || 'Table')}</h3>
+                    <div class="table-wrapper"><table>
+                        <thead><tr>${(t.columns || []).map(c => `<th>${escapeHtml(c)}</th>`).join('')}</tr></thead>
+                        <tbody>${(t.rows || []).map(r => `<tr>${(t.columns || []).map((c, i) => `<td>${escapeHtml(r[i] ?? '')}</td>`).join('')}</tr>`).join('')}</tbody>
+                    </table></div>
+                </div>`).join('');
+            el.querySelectorAll('table').forEach(makeTableSortable);
         }
 
         function setChatInput(text) {
@@ -1989,16 +2616,17 @@
         function goToChat() {
             state.sessionId = '';
             state.asOfDate = new Date().toISOString().split('T')[0];
-            $('asOfDate').value = state.asOfDate;
             $('chatMessages').innerHTML = `
                 <div class="empty-state" id="emptyState">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-                    <h3>Start a conversation</h3>
+                    <h3>How can I help?</h3>
                     <p>Ask anything about your company data — balances, statements, trends, comparisons, financial reports, and more.</p>
                 </div>
             `;
             showScreen('chat');
             loadChatSuggestions();
+            loadModels();
+            loadCurrentUser();
             // goToChat starts a fresh conversation; keep saved history in the sidebar.
             activeChatId = null;
             currentMessages = [];
@@ -2035,16 +2663,13 @@
         // ============================================================
         // Chat Screen
         // ============================================================
-        function updateAsOfDate() {
-            state.asOfDate = $('asOfDate').value;
-        }
-
         async function logout() {
             try { await fetch('/api/logout', { method: 'POST' }); } catch (e) { /* session already gone: still leave locally */ }
             state.login = null;
             state.sessionId = '';
             activeChatId = null;
-            try { localStorage.removeItem(UI_STATE_KEY); } catch (e) {}
+            try { localStorage.removeItem(UI_STATE_KEY); localStorage.removeItem('chat_username'); } catch (e) {}
+            if (typeof renderUserCard === 'function') renderUserCard();
             clearCompanyCache();
             renderSidebar();
             showScreen('login');
@@ -2064,6 +2689,24 @@
             }
         }
 
+        async function clearCache() {
+            showToast('Clearing cache...', 'info');
+            try {
+                const qs = state.currentConfigId ? '?config_id=' + encodeURIComponent(state.currentConfigId) : '';
+                const res = await fetch('/api/chat/cache/clear' + qs, { method: 'POST' });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || data.success === false) throw new Error(data.error || ('HTTP ' + res.status));
+                const rres = await fetch('/api/config/refresh' + qs, { method: 'POST' });
+                const rdata = await rres.json().catch(() => ({}));
+                if (!rres.ok || rdata.success === false) throw new Error(rdata.error || (rdata.load_result && rdata.load_result.error) || 'Data refresh failed');
+                loadChatSuggestions();
+                renderSidebar();
+                showToast('Cache cleared — data refreshed', 'success');
+            } catch (e) {
+                showToast('Cache clear failed: ' + e.message, 'error');
+            }
+        }
+
         function newChat() {
             loadChatSuggestions();
             state.sessionId = '';
@@ -2072,7 +2715,7 @@
             $('chatMessages').innerHTML = `
                 <div class="empty-state" id="emptyState">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-                    <h3>Start a conversation</h3>
+                    <h3>How can I help?</h3>
                     <p>Ask anything about your company data — balances, statements, trends, comparisons, financial reports, and more.</p>
                 </div>
             `;
@@ -2216,14 +2859,18 @@
                         message,
                         session_id: state.sessionId,
                         config_id: state.currentConfigId,
-                        as_of_date: state.asOfDate,
-                        gl_desc: glDesc
+                        as_of_date: state.asOfDate || new Date().toISOString().split('T')[0],
+                        gl_desc: glDesc,
+                        model: state.selectedModel || ''
                     }),
                     signal: controller.signal
                 });
                 const data = await res.json();
 
                 hideTyping(typingId);
+
+                if (data.quota) applyQuota(data.quota);
+                if (data.quota_exhausted) showQuotaBanner(state.quotaPending ? 'pending' : 'exhausted');
 
                 if (data.error) {
                     addMessage('assistant', `Error: ${data.error}`);
@@ -2268,8 +2915,9 @@
         function histLoad() { try { return JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]'); } catch (e) { return []; } }
         function histSave() { try { localStorage.setItem(HISTORY_KEY, JSON.stringify(historyChats)); } catch (e) {} }
 
-        // Persisted UI position: on browser refresh we reopen THIS chat on
-        // the chat screen instead of bouncing to login/initial pages.
+        // Persisted UI position: on browser refresh we reopen the SAME
+        // screen (chat/dashboard/settings) with the SAME conversation —
+        // no bouncing back to the start (settings) screen.
         const UI_STATE_KEY = 'chat_ui_state';
         function saveUiState() {
             try {
@@ -2277,7 +2925,8 @@
                     configId: state.currentConfigId || '',
                     db: state.currentDb || '',
                     sessionId: state.sessionId || '',
-                    chatId: activeChatId || null
+                    chatId: activeChatId || null,
+                    screen: state.currentScreen || ''
                 }));
             } catch (e) { /* storage unavailable */ }
         }
@@ -2319,7 +2968,7 @@
             chat.configId = chat.configId || state.currentConfigId || '';
             chat.db = chat.db || state.currentDb || '';
             chat.messages = currentMessages.slice();
-            chat.title = chatTitle(currentMessages);
+            if (!chat.customTitle) chat.title = chatTitle(currentMessages);
             if (state.sessionId) chat.sessionId = state.sessionId;
             chat.updatedAt = Date.now();
             histSave();
@@ -2333,7 +2982,6 @@
             try { localStorage.setItem('sidebar_collapsed', collapsed ? '1' : '0'); } catch (e) {}
         }
 
-        const CHAT_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
 
         function histTime(ts) {
             if (!ts) return '';
@@ -2346,17 +2994,19 @@
         }
 
         function histGroup(ts) {
-            if (!ts) return 'Earlier';
+            if (!ts) return 'Older';
             const startOfDay = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
             const today = startOfDay(new Date());
             const t = startOfDay(new Date(ts));
             if (t === today) return 'Today';
             if (t === today - 86400000) return 'Yesterday';
             if (t >= today - 7 * 86400000) return 'Previous 7 days';
-            return 'Earlier';
+            if (t >= today - 30 * 86400000) return 'Previous 30 days';
+            return 'Older';
         }
 
         function renderSidebar() {
+            if (typeof closeChatMenu === 'function') closeChatMenu();
             const el = $('chatHistory');
             if (!el) return;
             historyChats = historyChats.filter(c => c && typeof c === 'object' && c.id);
@@ -2373,19 +3023,18 @@
             if (q) chats = chats.filter(c => (c.title || '').toLowerCase().includes(q));
             if (!chats.length) { el.innerHTML = '<div class="chat-history-empty">No matching chats</div>'; return; }
 
-            const groups = [['Today', []], ['Yesterday', []], ['Previous 7 days', []], ['Earlier', []]];
+            const groups = [['Today', []], ['Yesterday', []], ['Previous 7 days', []], ['Previous 30 days', []], ['Older', []]];
             chats.forEach(c => { (groups.find(g => g[0] === histGroup(c.updatedAt))[1]).push(c); });
 
             el.innerHTML = groups.filter(g => g[1].length).map(([label, items]) => `
                 <div class="chat-history-group-label">${label}</div>
                 ${items.map(c => `
-                    <div class="chat-history-item ${c.id === activeChatId ? 'active' : ''}" onclick="openChat('${c.id}')" title="${escapeAttr(c.title)}">
-                        <span class="chat-history-icon">${CHAT_ICON}</span>
+                    <div class="chat-history-item ${c.id === activeChatId ? 'active' : ''}" data-chat-id="${c.id}" onclick="openChat('${c.id}')" title="${escapeAttr(c.title)}">
                         <span class="chat-history-main">
                             <span class="chat-history-title">${escapeHtml(c.title)}</span>
                         </span>
                         <span class="chat-history-time">${escapeHtml(histTime(c.updatedAt))}</span>
-                        <button class="chat-history-del" title="Delete" onclick="event.stopPropagation(); removeChat('${c.id}')">✕</button>
+                        <button type="button" class="chat-history-menu-btn" title="More options" aria-haspopup="menu" onclick="event.stopPropagation(); openChatMenu(event, '${c.id}');"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>
                     </div>`).join('')}
             `).join('');
         }
@@ -2428,6 +3077,514 @@
             else renderSidebar();
         }
 
+        // ChatGPT-style history dots menu (Rename / Delete): one shared popup,
+        // fixed-positioned near the clicked dots button (sidebar list scrolls,
+        // so an in-flow menu would clip).
+        let chatMenuChatId = null;
+        function openChatMenu(event, id) {
+            event.stopPropagation();
+            const menu = $('chatItemMenu');
+            if (!menu) return;
+            if (chatMenuChatId === id && !menu.classList.contains('hidden')) { closeChatMenu(); return; }
+            chatMenuChatId = id;
+            menu.classList.remove('hidden');
+            const r = event.currentTarget.getBoundingClientRect();
+            menu.style.visibility = 'hidden';
+            menu.style.left = '0px';
+            menu.style.top = '0px';
+            requestAnimationFrame(() => {
+                const mw = menu.offsetWidth, mh = menu.offsetHeight;
+                let left = Math.max(8, Math.min(r.right - mw, window.innerWidth - mw - 8));
+                let top = r.bottom + 6;
+                if (top + mh > window.innerHeight - 8) top = r.top - mh - 6;
+                menu.style.left = left + 'px';
+                menu.style.top = top + 'px';
+                menu.style.visibility = '';
+            });
+        }
+        function closeChatMenu() {
+            const menu = $('chatItemMenu');
+            if (menu) menu.classList.add('hidden');
+            chatMenuChatId = null;
+        }
+        function deleteChatFromMenu() {
+            const id = chatMenuChatId;
+            closeChatMenu();
+            if (id) removeChat(id);
+        }
+        function renameChatFromMenu() {
+            const id = chatMenuChatId;
+            closeChatMenu();
+            if (!id) return;
+            const chat = historyChats.find(c => c.id === id);
+            if (!chat) return;
+            renderSidebar();
+            const item = document.querySelector(`.chat-history-item[data-chat-id="${id}"]`);
+            const titleEl = item ? item.querySelector('.chat-history-title') : null;
+            if (!titleEl) return;
+            const input = document.createElement('input');
+            input.type = 'text';
+            input.className = 'chat-history-rename-input';
+            input.value = chat.title || '';
+            titleEl.replaceWith(input);
+            input.focus();
+            input.select();
+            let done = false;
+            const finish = (save) => {
+                if (done) return;
+                done = true;
+                const name = input.value.trim();
+                if (save && name) {
+                    chat.title = name;
+                    chat.customTitle = true;
+                    chat.updatedAt = Date.now();
+                    histSave();
+                }
+                renderSidebar();
+            };
+            input.addEventListener('keydown', (e) => {
+                e.stopPropagation();
+                if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+                else if (e.key === 'Escape') { finish(false); }
+            });
+            input.addEventListener('click', (e) => e.stopPropagation());
+            input.addEventListener('blur', () => finish(true));
+        }
+        document.addEventListener('click', (e) => {
+            const menu = $('chatItemMenu');
+            if (!menu || menu.classList.contains('hidden')) return;
+            if (!menu.contains(e.target) && !e.target.closest('.chat-history-menu-btn')) closeChatMenu();
+        });
+        document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeChatMenu(); });
+        window.addEventListener('resize', closeChatMenu);
+        const _histElForMenu = $('chatHistory');
+        if (_histElForMenu) _histElForMenu.addEventListener('scroll', closeChatMenu, { passive: true });
+
+        // ============================================================
+        // Sidebar dashboard nav + user card + model picker + quota
+        // ============================================================
+        function collapseSidebarOnMobile() {
+            if (window.innerWidth <= 600) {
+                const sc = $('screenChat');
+                if (sc) sc.classList.add('sidebar-collapsed');
+                try { localStorage.setItem('sidebar_collapsed', '1'); } catch (e) {}
+            }
+        }
+
+        function syncSidebarNav() {
+            const map = { welcome: 'dashboard', chat: 'chat', settings: 'settings' };
+            const want = map[state.currentScreen] || '';
+            document.querySelectorAll('#sidebarNav [data-nav]').forEach(b => {
+                b.classList.toggle('active', b.dataset.nav === want);
+            });
+        }
+
+        function openDashboard() {
+            collapseSidebarOnMobile();
+            loadWelcomeData();
+            showScreen('welcome');
+            loadAllDashboardRecords();
+        }
+
+        function openChatPanel() {
+            collapseSidebarOnMobile();
+            showScreen('chat');
+            loadModels();
+            const inp = $('chatInput');
+            if (inp) inp.focus();
+        }
+
+        function openSettingsPanel() {
+            collapseSidebarOnMobile();
+            showScreen('settings');
+        }
+
+        function currentUsername() {
+            const fromLogin = state.login && state.login.UserName;
+            if (fromLogin) return fromLogin;
+            try { return localStorage.getItem('chat_username') || 'User'; } catch (e) { return 'User'; }
+        }
+
+        function quotaPlanText() {
+            const q = state.quota;
+            if (state.isAdmin) return 'Administrator · Free plan';
+            if (!q) return 'Free plan';
+            if (q.effective_limit == null) return 'Free plan · Unlimited';
+            return `Free plan · ${q.used}/${q.effective_limit} today`;
+        }
+
+        function renderUserCard() {
+            const name = currentUsername();
+            const avatar = $('sidebarAvatar');
+            if (avatar) avatar.textContent = (String(name).trim()[0] || 'U').toUpperCase();
+            const un = $('sidebarUsername'); if (un) un.textContent = name;
+            const plan = $('sidebarPlan'); if (plan) plan.textContent = quotaPlanText();
+            const umn = $('userMenuName'); if (umn) umn.textContent = name;
+            const ump = $('userMenuPlan'); if (ump) ump.textContent = quotaPlanText();
+            const th = $('userMenuTheme'); if (th) th.textContent = 'Theme: ' + (state.theme === 'dark' ? 'Dark' : 'Light');
+            const adminNav = $('sidebarAdminNav');
+            if (adminNav) adminNav.style.display = state.isAdmin ? '' : 'none';
+            updateQuotaChip();
+        }
+
+        async function loadCurrentUser() {
+            try {
+                const res = await fetch('/api/me');
+                if (!res.ok) return;
+                const d = await res.json();
+                if (!d.username) return;
+                state.login = { UserName: d.username };
+                state.isAdmin = !!d.is_admin;
+                if (d.quota) state.quota = d.quota;
+                try { localStorage.setItem('chat_username', d.username); } catch (e) {}
+                renderUserCard();
+                if (state.quota && state.quota.exhausted) showQuotaBanner(state.quotaPending ? 'pending' : 'exhausted');
+            } catch (e) { /* pre-login: sidebar simply shows the stored/default name */ }
+        }
+
+        function toggleUserMenu(event) {
+            if (event) event.stopPropagation();
+            const menu = $('userMenu');
+            if (!menu) return;
+            closeModelMenu();
+            menu.classList.toggle('hidden');
+            const open = !menu.classList.contains('hidden');
+            const card = $('sidebarUserCard');
+            if (card) card.setAttribute('aria-expanded', open ? 'true' : 'false');
+            if (open) renderUserCard();
+        }
+
+        function closeUserMenu() {
+            const menu = $('userMenu');
+            if (menu) menu.classList.add('hidden');
+            const card = $('sidebarUserCard');
+            if (card) card.setAttribute('aria-expanded', 'false');
+        }
+
+        async function openUpgradeModal() {
+            const un = $('upgradeUsername'); if (un) un.textContent = currentUsername();
+            const q = state.quota;
+            const cp = $('upgradeCurrentPlan');
+            if (cp) cp.textContent = state.isAdmin ? 'Free (Administrator)' :
+                (q && q.effective_limit != null ? `Free (limit ${q.effective_limit}/day)` : 'Free');
+            try {
+                const url = '/api/chat/models' + (state.currentConfigId ? '?config_id=' + encodeURIComponent(state.currentConfigId) : '');
+                const res = await fetch(url);
+                if (res.ok) {
+                    const d = await res.json();
+                    state.models = d.models || [];
+                    const pi = $('upgradeProviderInfo');
+                    if (pi) pi.textContent = `${d.provider_count} provider(s) configured`;
+                    const defM = state.models.find(m => m.is_default);
+                    const dm = $('upgradeDefaultModel');
+                    if (dm) dm.textContent = defM ? defM.model : '—';
+                    renderModelMenu();
+                    updateModelBtnLabel();
+                }
+            } catch (e) { /* settings link below still works without the info */ }
+            $('modalUpgrade').classList.add('visible');
+        }
+
+        // ---- header model picker (Claude-style) ----
+        async function loadModels() {
+            try {
+                const url = '/api/chat/models' + (state.currentConfigId ? '?config_id=' + encodeURIComponent(state.currentConfigId) : '');
+                const res = await fetch(url);
+                if (!res.ok) throw new Error('models unavailable');
+                const d = await res.json();
+                state.models = d.models || [];
+                if (!state.models.some(m => m.id === state.selectedModel)) {
+                    state.selectedModel = d.default_model || (state.models[0] && state.models[0].id) || '';
+                }
+            } catch (e) {
+                if (!state.models.length) {
+                    const fbEl = $('openaiModel');
+                    const fb = (fbEl && fbEl.value) || 'gpt-4o-mini';
+                    state.models = [{ id: '0|' + fb, model: fb, provider: 'Configured model', provider_index: 0, is_default: true, is_strong: false }];
+                    if (!state.selectedModel) state.selectedModel = state.models[0].id;
+                }
+            }
+            renderModelMenu();
+            updateModelBtnLabel();
+        }
+
+        function selectedModelEntry() {
+            return state.models.find(m => m.id === state.selectedModel)
+                || state.models.find(m => m.is_default)
+                || state.models[0] || null;
+        }
+
+        function updateModelBtnLabel() {
+            const el = $('modelBtnLabel');
+            if (!el) return;
+            const e = selectedModelEntry();
+            el.textContent = e ? e.model : 'Model';
+        }
+
+        function renderModelMenu() {
+            const list = $('modelMenuList');
+            if (!list) return;
+            if (!state.models.length) {
+                list.innerHTML = '<div class="model-menu-empty">No models configured yet — set one in API Settings.</div>';
+                return;
+            }
+            const cur = selectedModelEntry();
+            list.innerHTML = state.models.map(m => {
+                const badges = [
+                    m.is_default ? '<span class="model-badge default">Default</span>' : '',
+                    m.is_strong ? '<span class="model-badge">Strong</span>' : ''
+                ].join('');
+                const sel = cur && m.id === cur.id;
+                return `<button type="button" class="model-option ${sel ? 'selected' : ''}" data-model-id="${escapeAttr(m.id)}" role="menuitemradio" aria-checked="${sel}">` +
+                    `<span class="model-option-main"><span class="model-option-name">${escapeHtml(m.model)}</span>` +
+                    `<span class="model-option-provider">${escapeHtml(m.provider || '')}</span></span>${badges}` +
+                    `<span class="model-option-check">✓</span></button>`;
+            }).join('');
+        }
+
+        function selectModel(id) {
+            const e = state.models.find(m => m.id === id);
+            if (!e) return;
+            state.selectedModel = id;
+            try { localStorage.setItem('chat_model', id); } catch (err) {}
+            updateModelBtnLabel();
+            renderModelMenu();
+            closeModelMenu();
+            showToast(`Model set to ${e.model} — applies to your next message`, 'info');
+        }
+
+        function toggleModelMenu(event) {
+            if (event) event.stopPropagation();
+            const menu = $('modelMenu');
+            if (!menu) return;
+            closeUserMenu();
+            menu.classList.toggle('hidden');
+            const open = !menu.classList.contains('hidden');
+            const btn = $('modelBtn');
+            if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+            if (open) renderModelMenu();
+        }
+
+        function closeModelMenu() {
+            const menu = $('modelMenu');
+            if (menu) menu.classList.add('hidden');
+            const btn = $('modelBtn');
+            if (btn) btn.setAttribute('aria-expanded', 'false');
+        }
+
+        // ---- daily question quota (chip, banner, permission, polling) ----
+        let quotaPollTimer = null;
+
+        function updateQuotaChip() {
+            const chip = $('quotaChip');
+            if (!chip) return;
+            const q = state.quota;
+            if (!q) { chip.style.display = 'none'; return; }
+            chip.style.display = '';
+            if (q.effective_limit == null) {
+                chip.textContent = q.is_admin ? 'Admin · unlimited today' : 'Unlimited today';
+            } else {
+                chip.textContent = `${q.remaining} of ${q.effective_limit} questions left today`;
+            }
+            chip.classList.toggle('exhausted', !!q.exhausted);
+        }
+
+        function showQuotaBanner(mode) {
+            const b = $('quotaBanner');
+            if (!b) return;
+            b.classList.remove('hidden');
+            const txt = $('quotaBannerText');
+            const btn = $('quotaRequestBtn');
+            if (mode === 'pending') {
+                if (txt) txt.textContent = 'Permission requested from administration — you can continue once your request is approved.';
+                if (btn) btn.style.display = 'none';
+            } else {
+                const lim = state.quota && state.quota.effective_limit != null ? state.quota.effective_limit : '';
+                if (txt) txt.textContent = `Daily limit reached${lim !== '' ? ` (${lim} questions today)` : ''}. Ask administration for more questions to continue.`;
+                if (btn) btn.style.display = '';
+            }
+        }
+
+        function hideQuotaBanner() {
+            const b = $('quotaBanner');
+            if (b) b.classList.add('hidden');
+        }
+
+        function applyQuota(quota) {
+            if (!quota) return;
+            const wasExhausted = !!(state.quota && state.quota.exhausted);
+            state.quota = quota;
+            renderUserCard();
+            if (quota.exhausted && !quota.is_admin) {
+                showQuotaBanner(state.quotaPending ? 'pending' : 'exhausted');
+            } else {
+                if (wasExhausted && state.quotaPending) {
+                    state.quotaPending = false;
+                    showToast('Administration approved — you can continue asking questions', 'success');
+                }
+                hideQuotaBanner();
+                stopQuotaPoll();
+            }
+        }
+
+        function startQuotaPoll() {
+            if (quotaPollTimer) return;
+            quotaPollTimer = setInterval(async () => {
+                try {
+                    const res = await fetch('/api/quota/status');
+                    if (!res.ok) return;
+                    const d = await res.json();
+                    if (d.quota) applyQuota(d.quota);
+                } catch (e) { /* keep polling quietly */ }
+            }, 20000);
+        }
+
+        function stopQuotaPoll() {
+            if (quotaPollTimer) { clearInterval(quotaPollTimer); quotaPollTimer = null; }
+        }
+
+        async function requestQuotaPermission() {
+            closeModal(null, 'modalQuota');
+            try {
+                const res = await fetch('/api/quota/request', { method: 'POST' });
+                const d = await res.json().catch(() => ({}));
+                if (!res.ok) { showToast(d.detail || d.error || 'Could not send request', 'error'); return; }
+                if (d.quota) state.quota = d.quota;
+                state.quotaPending = true;
+                renderUserCard();
+                showQuotaBanner('pending');
+                showToast('Permission requested from administration', 'success');
+                startQuotaPoll();
+            } catch (e) {
+                showToast('Could not send request', 'error');
+            }
+        }
+
+        async function openQuotaModal() {
+            try {
+                const res = await fetch('/api/quota/status');
+                if (res.ok) {
+                    const d = await res.json();
+                    if (d.quota) state.quota = d.quota;
+                }
+            } catch (e) { /* fall back to last known quota */ }
+            const q = state.quota;
+            const set = (id, v) => { const el = $(id); if (el) el.textContent = v; };
+            if (!q) {
+                set('quotaUsed', '—'); set('quotaLimitText', '—'); set('quotaGranted', '—'); set('quotaRemaining', '—');
+            } else if (q.effective_limit == null) {
+                set('quotaUsed', String(q.used)); set('quotaLimitText', 'Unlimited');
+                set('quotaGranted', String(q.granted_extra)); set('quotaRemaining', 'Unlimited');
+            } else {
+                set('quotaUsed', `${q.used} / ${q.effective_limit}`);
+                set('quotaLimitText', `${q.limit} per day`);
+                set('quotaGranted', `+${q.granted_extra}`);
+                set('quotaRemaining', String(q.remaining));
+            }
+            renderUserCard();
+            $('modalQuota').classList.add('visible');
+        }
+
+        // ---- administration: approvals + daily limits ----
+        async function openAdminModal() {
+            $('modalAdmin').classList.add('visible');
+            await loadAdminRequests();
+        }
+
+        async function loadAdminRequests() {
+            const pendingEl = $('adminPendingList');
+            const decidedEl = $('adminDecidedList');
+            try {
+                const res = await fetch('/api/quota/requests');
+                const d = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    const msg = escapeHtml(d.detail || 'Administration permission required');
+                    if (pendingEl) pendingEl.innerHTML = `<div class="model-menu-empty">${msg}</div>`;
+                    if (decidedEl) decidedEl.innerHTML = '';
+                    return;
+                }
+                const reqs = d.requests || [];
+                const pending = reqs.filter(x => x.status === 'pending');
+                const done = reqs.filter(x => x.status !== 'pending').slice(0, 10);
+                if (pendingEl) {
+                    pendingEl.innerHTML = pending.length ? pending.map(x => {
+                        const q = x.quota || {};
+                        const lim = q.effective_limit == null ? 'unlimited' : `${q.used}/${q.effective_limit}`;
+                        const defExtra = q.limit > 0 ? q.limit : 10;
+                        return `<div class="admin-req-row">` +
+                            `<span class="req-main"><span class="req-name">${escapeHtml(x.username)}</span>` +
+                            `<span class="req-sub"> · asked ${escapeHtml(String(x.requested_at || '').replace('T', ' '))} · used ${lim} today</span></span>` +
+                            `<input type="number" class="admin-extra-input" data-user="${escapeAttr(x.username)}" value="${defExtra}" min="1" title="Extra questions to grant">` +
+                            `<button type="button" class="btn btn-primary btn-sm" data-admin-action="approve" data-user="${escapeAttr(x.username)}">Approve</button>` +
+                            `<button type="button" class="btn btn-secondary btn-sm" data-admin-action="reject" data-user="${escapeAttr(x.username)}">Reject</button>` +
+                            `</div>`;
+                    }).join('') : '<div class="model-menu-empty">No pending requests.</div>';
+                }
+                if (decidedEl) {
+                    decidedEl.innerHTML = done.length ? done.map(x => {
+                        const extra = x.extra_questions ? ` (+${x.extra_questions} questions)` : '';
+                        return `<div class="admin-req-row"><span class="req-main"><span class="req-name">${escapeHtml(x.username)}</span>` +
+                            `<span class="req-sub"> · ${escapeHtml(x.status)} by ${escapeHtml(x.decided_by || '—')}${extra}</span></span></div>`;
+                    }).join('') : '<div class="model-menu-empty">No decisions yet.</div>';
+                }
+                const gl = $('adminGlobalLimit');
+                if (gl && d.global_limit != null) gl.value = d.global_limit;
+            } catch (e) {
+                if (pendingEl) pendingEl.innerHTML = '<div class="model-menu-empty">Could not load requests.</div>';
+            }
+        }
+
+        async function adminDecide(username, action, extra) {
+            const body = action === 'approve' ? { username, extra_questions: extra || 0 } : { username };
+            try {
+                const res = await fetch('/api/quota/' + action, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body)
+                });
+                const d = await res.json().catch(() => ({}));
+                if (!res.ok) { showToast(d.detail || 'Action failed', 'error'); return; }
+                showToast(action === 'approve' ? `Approved ${username}` : `Rejected ${username}`, 'success');
+                loadAdminRequests();
+                if (username === currentUsername()) loadCurrentUser();
+            } catch (e) {
+                showToast('Action failed', 'error');
+            }
+        }
+
+        async function setGlobalLimit() {
+            const v = parseInt(($('adminGlobalLimit') || {}).value, 10);
+            if (isNaN(v) || v < 0) { showToast('Enter a limit >= 0 (0 = unlimited)', 'error'); return; }
+            try {
+                const res = await fetch('/api/quota/limit', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ limit: v })
+                });
+                const d = await res.json().catch(() => ({}));
+                if (!res.ok) { showToast(d.detail || 'Failed', 'error'); return; }
+                showToast(`Daily limit for everyone set to ${v === 0 ? 'unlimited' : v}`, 'success');
+                loadCurrentUser();
+            } catch (e) { showToast('Failed', 'error'); }
+        }
+
+        async function setUserLimit() {
+            const user = (($('adminLimitUser') || {}).value || '').trim();
+            const v = parseInt(($('adminLimitValue') || {}).value, 10);
+            if (!user) { showToast('Enter a username', 'error'); return; }
+            if (isNaN(v) || v < 0) { showToast('Enter a limit >= 0 (0 = unlimited)', 'error'); return; }
+            try {
+                const res = await fetch('/api/quota/limit', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ username: user, limit: v })
+                });
+                const d = await res.json().catch(() => ({}));
+                if (!res.ok) { showToast(d.detail || 'Failed', 'error'); return; }
+                showToast(`Daily limit for ${user} set to ${v === 0 ? 'unlimited' : v}`, 'success');
+                loadAdminRequests();
+                if (user === currentUsername()) loadCurrentUser();
+            } catch (e) { showToast('Failed', 'error'); }
+        }
+
         function renderKpis(kpis) {
             if (!Array.isArray(kpis) || kpis.length === 0) return '';
             const cards = kpis.map(k => {
@@ -2452,8 +3609,8 @@
         function updateProviderBadge(usage) {
             const badge = $('providerBadge');
             if (!badge || !usage || !usage.provider) return;
-            badge.textContent = `Provider: ${usage.provider}${usage.model ? ' · ' + usage.model : ''}`;
-            badge.title = 'LLM provider serving this chat — errors (401/402/429/5xx) par auto-switch hota hai';
+            badge.textContent = `Auto · ${usage.provider}${usage.model ? ' · ' + usage.model : ''}`;
+            badge.title = 'Auto-switching provider serving this chat — errors (401/402/429/5xx) par next provider par switch hota hai';
         }
 
         function addMessage(role, content, charts = [], kpis = [], usage = null) {
@@ -2466,7 +3623,7 @@
             const rendered = renderMarkdown(content) + renderKpis(kpis) + renderCharts(charts);
 
             div.innerHTML = `
-                <div class="avatar">${role === 'user' ? '👤' : '🤖'}</div>
+                <div class="avatar">${role === 'user' ? escapeHtml((currentUsername().trim()[0] || 'U').toUpperCase()) : '✦'}</div>
                 <div class="content">
                     <div class="meta">${role === 'user' ? 'You' : 'Assistant'} · ${time}</div>
                     <div class="text">${rendered}</div>
@@ -2500,7 +3657,7 @@
             div.id = id;
             div.className = 'message assistant';
             div.innerHTML = `
-                <div class="avatar">🤖</div>
+                <div class="avatar">✦</div>
                 <div class="content">
                     <div class="typing-indicator">
                         <span class="dots"><span class="dot"></span><span class="dot"></span><span class="dot"></span></span>
@@ -2547,7 +3704,8 @@
             })).filter(s => s.data.length > 0);
             if (series.length === 0) return '';
 
-            const width = 640, height = 280, padLeft = 44, padRight = 12, padTop = 24, padBottom = 34;
+            const crowded = labels.length > 8 || labels.some(l => l.length > 14);
+            const width = 640, height = crowded ? 304 : 280, padLeft = 44, padRight = 12, padTop = 24, padBottom = crowded ? 58 : 34;
             const plotW = width - padLeft - padRight;
             const plotH = height - padTop - padBottom;
             const allValues = series.flatMap(s => s.data);
@@ -2608,7 +3766,7 @@
                         <svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" role="img" aria-label="${escapeAttr(chart.title || 'Chart')}">
                             ${body}
                         </svg>
-                        <div class="table-wrapper"><table><thead><tr><th>Label</th><th>Value</th></tr></thead><tbody>${flat.map((it, i) => `<tr><td>${escapeHtml(it.label)}</td><td>${it.v}</td></tr>`).join('')}</tbody></table></div>
+                        ${chart.show_table === false ? '' : `<div class="table-wrapper"><table><thead><tr><th>Label</th><th>Value</th></tr></thead><tbody>${flat.map((it, i) => `<tr><td>${escapeHtml(it.label)}</td><td>${it.v}</td></tr>`).join('')}</tbody></table></div>`}
                     </div>`;
             }
             if (type === 'line' || type === 'area') {
@@ -2637,7 +3795,7 @@
                     const top = Math.min(y0, y1);
                     const h = Math.max(1, Math.abs(y1 - y0));
                     const rx = Math.min(4, barW / 3).toFixed(1);
-                    const valLabel = n <= 14
+                    const valLabel = (n * series.length) <= 14
                         ? `<text class="bar-value" x="${(x + barW / 2).toFixed(1)}" y="${(v >= 0 ? top - 4 : top + h + 12).toFixed(1)}" text-anchor="middle">${fmtAxis(v)}</text>`
                         : '';
                     return `<rect class="bar" rx="${rx}" x="${x.toFixed(1)}" y="${top.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" fill="url(#cg${gid}s${si})"><title>${escapeAttr(s.name)} ${escapeAttr(labels[i] || '')} ${v}</title></rect>${valLabel}`;
@@ -2646,7 +3804,11 @@
 
             const labelHtml = labels.slice(0, n).map((lab, i) => {
                 const x = padLeft + (i + 0.5) * (plotW / n);
-                return `<text x="${x.toFixed(1)}" y="${height - 10}" font-size="10" text-anchor="middle">${escapeHtml(lab.slice(0, 14))}</text>`;
+                const y = height - (crowded ? 14 : 10);
+                const txt = lab.length > (crowded ? 24 : 14) ? lab.slice(0, crowded ? 23 : 14) + '…' : lab;
+                return crowded
+                    ? `<text x="${x.toFixed(1)}" y="${y}" font-size="9" text-anchor="end" transform="rotate(-35 ${x.toFixed(1)} ${y})">${escapeHtml(txt)}</text>`
+                    : `<text x="${x.toFixed(1)}" y="${y}" font-size="10" text-anchor="middle">${escapeHtml(txt)}</text>`;
             }).join('');
 
             const tableRows = labels.length ? labels.map((lab, i) =>
@@ -2789,13 +3951,20 @@
                             '<tr>' + cells.map((c, idx) => {
                                 const al = colAlign[idx] || 'center';
                                 const isNum = /^-?[\d,]+\.?\d*$/.test(c.replace(/,/g, ''));
+                                // Change columns (Difference / Change headers):
+                                // green for positive, red for negative values
+                                // (sign optional; "New"/"N/A" stay neutral).
+                                const isChgCol = /difference|change/i.test(headerCells[idx] || '');
+                                const chgNum = parseFloat(c.replace(/,/g, ''));
+                                const chgCls = isChgCol && chgNum > 0 ? ' chg-pos'
+                                    : isChgCol && chgNum < 0 ? ' chg-neg' : '';
                                 // `number` only in right-aligned columns: header and
                                 // cells always keep the SAME alignment per column.
-                                return `<td class="align-${al}${isNum && al === 'right' ? ' number' : ''}">${c}</td>`;
+                                return `<td class="align-${al}${isNum && al === 'right' ? ' number' : ''}${chgCls}">${c}</td>`;
                             }).join('') + '</tr>'
                         ).join('');
                         const metaAttr = activeMeta ? ` data-report-meta="${activeMeta.token}"` : '';
-                        out.push(`<div class="table-wrapper"${metaAttr}><div class="table-search"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><input type="text" placeholder="Search table..." oninput="filterTable(this)"><button type="button" class="table-export-btn" title="Download this table as Excel" onclick="exportTableDirect(this, 'xlsx')">Excel</button><button type="button" class="table-export-btn" title="Download this table as PDF" onclick="exportTableDirect(this, 'pdf')">PDF</button></div><table><thead>${groupHtml}<tr>${headerHtml}</tr></thead><tbody>${rowsHtml}</tbody></table></div>`);
+                        out.push(`<div class="table-wrapper${colCount >= 8 ? ' wide' : ''}"${metaAttr}><div class="table-search"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><input type="text" placeholder="Search table..." oninput="filterTable(this)"><button type="button" class="table-export-btn" title="Download this table as Excel" onclick="exportTableDirect(this, 'xlsx')">Excel</button><button type="button" class="table-export-btn" title="Download this table as PDF" onclick="exportTableDirect(this, 'pdf')">PDF</button></div><table><thead>${groupHtml}<tr>${headerHtml}</tr></thead><tbody>${rowsHtml}</tbody></table></div>`);
                         i = j;
                         continue;
                     }
@@ -3167,6 +4336,43 @@
         document.addEventListener('DOMContentLoaded', async () => {
             applyTheme();
             renderSidebar();
+            renderUserCard();
+            loadCurrentUser();
+            loadModels();
+            if (window.innerWidth <= 600) collapseSidebarOnMobile();
+            // Model menu option clicks (delegated; ids come from the server list).
+            const modelList = $('modelMenuList');
+            if (modelList) modelList.addEventListener('click', (e) => {
+                const btn = e.target.closest('[data-model-id]');
+                if (btn) selectModel(btn.dataset.modelId);
+            });
+            // Admin approval/reject buttons (delegated).
+            const adminModal = $('modalAdmin');
+            if (adminModal) adminModal.addEventListener('click', (e) => {
+                const btn = e.target.closest('[data-admin-action]');
+                if (!btn) return;
+                const user = btn.dataset.user || '';
+                let extra = 0;
+                if (btn.dataset.adminAction === 'approve') {
+                    const inp = adminModal.querySelector(`.admin-extra-input[data-user="${CSS.escape(user)}"]`);
+                    extra = inp ? parseInt(inp.value, 10) || 0 : 0;
+                }
+                adminDecide(user, btn.dataset.adminAction, extra);
+            });
+            // User card keyboard access (Enter/Space opens the menu).
+            const userCard = $('sidebarUserCard');
+            if (userCard) userCard.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleUserMenu(e); }
+            });
+            // Outside click closes the model/user menus.
+            document.addEventListener('click', (e) => {
+                const mm = $('modelMenu');
+                const mb = $('modelBtn');
+                if (mm && mb && !mm.classList.contains('hidden') && !mb.contains(e.target) && !mm.contains(e.target)) closeModelMenu();
+                const um = $('userMenu');
+                const su = $('sidebarUser');
+                if (um && su && !um.classList.contains('hidden') && !su.contains(e.target)) closeUserMenu();
+            });
             try { if (localStorage.getItem('sidebar_collapsed') === '1') $('screenChat').classList.add('sidebar-collapsed'); } catch (e) {}
             loadConfigs();
             renderApiOptions();
@@ -3203,7 +4409,7 @@
             }
             const provBadgeInit = $('providerBadge');
             if (provBadgeInit && (openai.providers || []).length > 1) {
-                provBadgeInit.textContent = `Providers: ${(openai.providers || []).length} (auto-switch)`;
+                provBadgeInit.textContent = `Auto · ${((openai.providers || [])[0] || {}).name || 'auto'}`;
             }
             updateFinalUrl();
 
@@ -3228,25 +4434,37 @@
             renderSidebar();
 
             if (config.record_count > 0) {
-                // Remember the loaded config, but always open on the API Settings screen first.
+                // Remember the loaded config; the restore below may reopen
+                // the exact screen the user was on before a refresh.
                 state.currentConfigId = config.id;
             } else if (api.base_url && api.database) {
                 showToast('No company data is loaded yet. Test the API connection, then save again.', 'warning');
             }
 
-            // Browser refresh while chatting: stay on the SAME chat screen
-            // with the SAME conversation — no login/initial page bounce.
+            // Browser refresh: stay on the SAME screen we were on (chat
+            // panel refreshes only the chat; dashboard/settings likewise) —
+            // no restart from the beginning. Chat/welcome need loaded data;
+            // the settings screen restores even before any data is loaded.
+            // Legacy saved states (no screen, only chatId) reopen the chat.
             try {
                 const savedUi = loadUiState();
-                if (savedUi && savedUi.chatId && config.record_count > 0) {
+                if (savedUi && (savedUi.screen || savedUi.chatId)) {
                     if (savedUi.configId) state.currentConfigId = savedUi.configId;
                     if (savedUi.db) state.currentDb = savedUi.db;
                     state.sessionId = savedUi.sessionId || '';
                     state.asOfDate = new Date().toISOString().split('T')[0];
-                    if ($('asOfDate')) $('asOfDate').value = state.asOfDate;
                     if (config.name) $('chatCompanyName').textContent = config.name;
-                    showScreen('chat');
-                    openChat(savedUi.chatId);
+                    const target = savedUi.screen || 'chat';
+                    if (target === 'settings') {
+                        showScreen('settings');
+                    } else if (config.record_count > 0 && target === 'welcome') {
+                        await loadWelcomeData();
+                        showScreen('welcome');
+                    } else if (config.record_count > 0 && target === 'chat') {
+                        showScreen('chat');
+                        if (savedUi.chatId) openChat(savedUi.chatId);
+                        else { loadChatSuggestions(); renderSidebar(); }
+                    }
                 }
             } catch (e) { /* fall through to the normal first-run flow */ }
 
@@ -3267,6 +4485,8 @@
             // Escape to close modals
             if (e.key === 'Escape') {
                 document.querySelectorAll('.modal-overlay.visible').forEach(m => m.classList.remove('visible'));
+                closeModelMenu();
+                closeUserMenu();
             }
         });
     </script>

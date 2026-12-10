@@ -154,6 +154,209 @@ def _verify_session(token: str) -> bool:
     return True
 
 
+def _session_username(token: str) -> str:
+    """Username (`sub`) from a verified session token; '' when invalid."""
+    if not _verify_session(token):
+        return ""
+    payload, _, _sig = token.rpartition(".")
+    try:
+        data = json.loads(base64.urlsafe_b64decode(payload.encode()).decode())
+    except Exception:
+        return ""
+    return str(data.get("sub") or "") if isinstance(data, dict) else ""
+
+
+def _request_session_username(request: Request) -> str:
+    token = None
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        token = auth[7:].strip()
+    if not token:
+        token = request.cookies.get(SESSION_COOKIE)
+    return _session_username(token or "")
+
+
+# ----------------------------------------------------------------------
+# Daily question quota + administration approval.
+#
+# Each signed-in user may ask up to DAILY_QUESTION_LIMIT questions per day
+# (default 15; 0 = unlimited). When the day's quota is exhausted, further
+# questions are refused until an administrator approves extra questions
+# for that user/day via /api/quota/approve (the user asks first via
+# /api/quota/request). Administrators — the local login user
+# (LOGIN_USERNAME, default "admin") plus anyone listed in ADMIN_USERS —
+# are exempt from the quota and are the only ones who can approve/reject
+# requests or set limits. State is in-memory like chat sessions/cache
+# (single-process app): a server restart resets counts for the day.
+# ----------------------------------------------------------------------
+def _env_daily_limit() -> int:
+    try:
+        return int(os.getenv("DAILY_QUESTION_LIMIT", "15"))
+    except (TypeError, ValueError):
+        return 15
+
+
+DAILY_QUESTION_LIMIT = _env_daily_limit()
+_quota_global_limit = DAILY_QUESTION_LIMIT
+_quota_usage: dict[str, int] = {}        # "username|yyyy-mm-dd" -> questions asked
+_quota_grants: dict[str, int] = {}       # "username|yyyy-mm-dd" -> admin-granted extra
+_quota_user_limits: dict[str, int] = {}  # username -> daily limit override
+_quota_requests: list[dict] = []         # pending/approved/rejected permission requests
+
+
+def _quota_reset() -> None:
+    """Clear all quota state (tests; also the only reset on restart)."""
+    global _quota_global_limit
+    _quota_usage.clear()
+    _quota_grants.clear()
+    _quota_user_limits.clear()
+    _quota_requests.clear()
+    _quota_global_limit = _env_daily_limit()
+
+
+def _is_admin_username(username: str) -> bool:
+    u = (username or "").strip().lower()
+    if not u:
+        return False
+    admins = {(LOCAL_LOGIN_USERNAME or "").strip().lower()}
+    admins |= {x.strip().lower() for x in os.getenv("ADMIN_USERS", "").split(",") if x.strip()}
+    return u in admins
+
+
+def _quota_today() -> str:
+    return date.today().isoformat()
+
+
+def _daily_limit_for(username: str) -> int:
+    if username in _quota_user_limits:
+        return _quota_user_limits[username]
+    return _quota_global_limit
+
+
+def _quota_status(username: str, on_date: Optional[str] = None) -> dict:
+    """Today's quota for a user. `effective_limit`/`remaining` are None when
+    unlimited (admin, or a limit of 0)."""
+    day = on_date or _quota_today()
+    user = username or ""
+    key = f"{user}|{day}"
+    limit = _daily_limit_for(user)
+    granted = int(_quota_grants.get(key, 0) or 0)
+    used = int(_quota_usage.get(key, 0) or 0)
+    admin = _is_admin_username(user)
+    if admin or limit <= 0:
+        effective = None
+        remaining = None
+    else:
+        effective = limit + granted
+        remaining = max(effective - used, 0)
+    return {
+        "username": user,
+        "date": day,
+        "limit": limit,
+        "granted_extra": granted,
+        "effective_limit": effective,
+        "used": used,
+        "remaining": remaining,
+        "exhausted": remaining == 0,
+        "is_admin": admin,
+    }
+
+
+def _quota_consume(username: str) -> dict:
+    """Record one successfully answered question; no-op when exhausted."""
+    status = _quota_status(username)
+    if status["exhausted"]:
+        return status
+    if username and status["effective_limit"] is not None:
+        key = f"{username}|{_quota_today()}"
+        _quota_usage[key] = int(_quota_usage.get(key, 0) or 0) + 1
+    return _quota_status(username)
+
+
+def _quota_pending_request(username: str) -> Optional[dict]:
+    for req in reversed(_quota_requests):
+        if req.get("username") == username and req.get("status") == "pending" \
+                and req.get("date") == _quota_today():
+            return req
+    return None
+
+
+def _quota_create_request(username: str) -> dict:
+    existing = _quota_pending_request(username)
+    if existing is not None:
+        return existing
+    req = {
+        "id": "req-" + uuid.uuid4().hex[:12],
+        "username": username,
+        "date": _quota_today(),
+        "requested_at": datetime.now().isoformat(timespec="seconds"),
+        "status": "pending",
+        "decided_by": "",
+        "decided_at": "",
+        "extra_questions": None,
+    }
+    _quota_requests.append(req)
+    return req
+
+
+def _quota_find_request(request_id: str = "", username: str = "") -> Optional[dict]:
+    if request_id:
+        for req in _quota_requests:
+            if req.get("id") == request_id:
+                return req
+        return None
+    if username:
+        pending = _quota_pending_request(username)
+        if pending is not None:
+            return pending
+        for req in reversed(_quota_requests):
+            if req.get("username") == username and req.get("status") == "pending":
+                return req
+    return None
+
+
+def _quota_approve(username: str, decided_by: str, extra_questions: int = 0,
+                   request_id: str = "") -> tuple[dict, dict]:
+    """Grant extra questions for today; returns (request, quota status)."""
+    req = _quota_find_request(request_id=request_id, username=username)
+    target = (req or {}).get("username") or (username or "").strip()
+    extra = int(extra_questions or 0)
+    if extra <= 0:
+        base = _daily_limit_for(target)
+        extra = base if base > 0 else 10
+    extra = max(1, min(extra, 10000))
+    key = f"{target}|{_quota_today()}"
+    _quota_grants[key] = int(_quota_grants.get(key, 0) or 0) + extra
+    if req is None:
+        req = {
+            "id": "req-" + uuid.uuid4().hex[:12],
+            "username": target,
+            "date": _quota_today(),
+            "requested_at": datetime.now().isoformat(timespec="seconds"),
+            "status": "approved",
+            "decided_by": decided_by,
+            "decided_at": datetime.now().isoformat(timespec="seconds"),
+            "extra_questions": extra,
+        }
+        _quota_requests.append(req)
+    else:
+        req["status"] = "approved"
+        req["decided_by"] = decided_by
+        req["decided_at"] = datetime.now().isoformat(timespec="seconds")
+        req["extra_questions"] = extra
+    return req, _quota_status(target)
+
+
+def _quota_reject(username: str, decided_by: str, request_id: str = "") -> Optional[dict]:
+    req = _quota_find_request(request_id=request_id, username=username)
+    if req is None:
+        return None
+    req["status"] = "rejected"
+    req["decided_by"] = decided_by
+    req["decided_at"] = datetime.now().isoformat(timespec="seconds")
+    return req
+
+
 def require_auth(request: Request) -> None:
     """One login unlocks all APIs. `/api/login`, `/health`, static are public."""
     path = request.url.path
@@ -248,6 +451,10 @@ class ChatMessage(BaseModel):
     # When set, the model is explicitly told which ledger to focus on;
     # nothing changes when it is left empty.
     gl_desc: str = ""
+    # Optional (additive): user-selected chat model from the header model
+    # picker, as "<provider_index>|<model>" (see _apply_model_selection) or
+    # a plain model name. Empty = primary provider's configured model.
+    model: str = ""
 
 
 class ConfigSwitchRequest(BaseModel):
@@ -380,7 +587,7 @@ def _is_followup_dependent(text: str) -> bool:
     return False
 
 
-def _chat_cache_key(config: CompanyConfig, messages: list[dict]) -> str:
+def _chat_cache_key(config: CompanyConfig, messages: list[dict], model: str = "") -> str:
     """Stable key: config + normalized latest question (+ endpoint context).
 
     Standalone questions key on the question alone (plus the as-of /
@@ -407,7 +614,7 @@ def _chat_cache_key(config: CompanyConfig, messages: list[dict]) -> str:
             if message.get("tool_calls"):
                 extra = json.dumps(message["tool_calls"], sort_keys=True, default=str, ensure_ascii=False)
             parts.append([str(message.get("role", "")), text, extra])
-        payload = {"config": config.id, "history": parts}
+        payload = {"config": config.id, "history": parts, "model": model or ""}
     else:
         ctx = [
             " ".join(str(m.get("content") or "").lower().split())
@@ -418,6 +625,7 @@ def _chat_cache_key(config: CompanyConfig, messages: list[dict]) -> str:
             "config": config.id,
             "q": " ".join(latest.lower().split()).rstrip(" ?!."),
             "ctx": ctx,
+            "model": model or "",
         }
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(raw.encode()).hexdigest()
@@ -553,6 +761,65 @@ def resolve_openai_providers(config: CompanyConfig) -> list[OpenAISettings]:
     return chain
 
 
+def _model_entries(providers: list[OpenAISettings]) -> list[dict]:
+    """Selectable chat models for the header model picker: every provider's
+    regular + strong model, tagged with its provider. `id` is
+    "<provider_index>|<model>" — the exact selection the chat request sends
+    back. Nothing is invented: only models configured on a provider that is
+    actually in the resolved chain can be picked."""
+    entries: list[dict] = []
+    for idx, provider in enumerate(providers or []):
+        label = _provider_label(provider, idx)
+        for model, kind in ((provider.model, "model"), (provider.strong_model, "strong")):
+            model = (model or "").strip()
+            if not model:
+                continue
+            if any(e["provider_index"] == idx and e["model"] == model for e in entries):
+                continue
+            entries.append({
+                "id": f"{idx}|{model}",
+                "model": model,
+                "provider_index": idx,
+                "provider": label,
+                "kind": kind,
+                "is_default": idx == 0 and kind == "model",
+                "is_strong": kind == "strong",
+            })
+    return entries
+
+
+def _apply_model_selection(providers: list[OpenAISettings], selection: str) -> list[OpenAISettings]:
+    """Provider chain for a user-picked model: the picked provider first
+    (with the picked model), then the remaining chain in its original
+    failover order. `selection` is "<provider_index>|<model>" (picker id)
+    or a plain model name. Unknown/empty selections fall back to the
+    unmodified chain — a client can never inject an arbitrary model name
+    or provider that is not already configured server-side."""
+    chain = list(providers or [])
+    sel = (selection or "").strip()
+    if not sel or not chain:
+        return chain
+    entry = None
+    for cand in _model_entries(chain):
+        if cand["id"] == sel or cand["model"] == sel:
+            entry = cand
+            break
+    if entry is None:
+        return chain
+    idx = entry["provider_index"]
+    chosen = chain[idx]
+    chosen_first = OpenAISettings(
+        api_key=chosen.api_key,
+        model=entry["model"],
+        base_url=chosen.base_url,
+        strong_model=chosen.strong_model,
+        name=getattr(chosen, "name", "") or "",
+        providers=list(getattr(chosen, "providers", None) or []),
+        auto_switch=getattr(chosen, "auto_switch", True),
+    )
+    return [chosen_first] + [p for i, p in enumerate(chain) if i != idx]
+
+
 def _provider_status(exc: Exception) -> Optional[int]:
     for obj in (exc, getattr(exc, "response", None)):
         if obj is None:
@@ -588,13 +855,13 @@ def _is_provider_failover_error(exc: Exception) -> bool:
     ))
 
 
-def _record_llm_usage(resp: Any, provider, idx: int) -> None:
+def _record_llm_usage(resp: Any, provider, idx: int, model: Optional[str] = None) -> None:
     ctx = _USAGE_CTX.get()
     if not isinstance(ctx, dict):
         return
     ctx["provider"] = _provider_label(provider, idx)
     ctx["provider_index"] = idx
-    ctx["model"] = getattr(provider, "model", "") or ""
+    ctx["model"] = model or getattr(provider, "model", "") or ""
     usage = getattr(resp, "usage", None)
     if usage is None and isinstance(resp, dict):
         usage = resp.get("usage")
@@ -667,7 +934,7 @@ class _FailoverClient:
                     continue
                 raise
             self._active = idx
-            _record_llm_usage(resp, self._providers[idx], idx)
+            _record_llm_usage(resp, self._providers[idx], idx, model=mapped)
             return resp
         if last_exc is not None:
             raise last_exc
@@ -943,6 +1210,39 @@ async def load_company_data(config_id: str, force: bool = False) -> dict:
     # Check if already loaded and not forced
     if config_id in data_cache and not force:
         return {"success": True, "cached": True, "record_count": len(data_cache[config_id])}
+
+    # Same-database reuse: another loaded config with an identical resolved
+    # API source (base_url + database + param + key) already fetched this
+    # data — copy its loaded dataset instead of fetching upstream again.
+    # This is the common Settings case: API changed, database unchanged.
+    # force=True (Refresh / Clear cache) always bypasses this and refetches.
+    if not force:
+        api = resolve_api_settings(config)
+        for other_id in list(data_cache):
+            if other_id == config_id or other_id not in executors or other_id not in data_tools:
+                continue
+            other = settings_manager.configs.get(other_id)
+            if not other:
+                continue
+            oapi = resolve_api_settings(other)
+            if (oapi.base_url, oapi.database, oapi.param_name, oapi.api_key) != \
+                    (api.base_url, api.database, api.param_name, api.api_key):
+                continue
+            executors[config_id] = executors[other_id]
+            data_cache[config_id] = data_cache[other_id]
+            config.source_mapping = other.source_mapping
+            config.group_mapping = other.group_mapping
+            config.data_profile = other.data_profile
+            config.schema_info = other.schema_info
+            config.last_refreshed = other.last_refreshed
+            config.record_count = other.record_count
+            config.date_range = other.date_range
+            config.distinct_counts = other.distinct_counts
+            data_tools[config_id] = DataTools(
+                executors[config_id], config.app.model_dump(), config.source_mapping)
+            settings_manager.save()
+            return {"success": True, "cached": True, "reused_config_id": other_id,
+                    "record_count": len(data_cache[config_id])}
 
     try:
         # Fetch data. Environment (.env) server-side values override saved config.
@@ -1906,6 +2206,17 @@ UNIVERSAL GlDesc (works for EVERY ledger, any account type; never hardcode a led
 - Match GlDesc case-insensitively EXACT first; then punctuation/space-insensitive; then partial name; then spelling
   variations/typos. Pasted JSON/voucher record: take the "GlDesc" field. Koi fixed ledger list mat rakho.
 - Multiple matches -> ask a short clarifying question OR list matched names. No match -> say so + suggest nearest names. Never invent.
+- NO MATCH IS NOT "NO RECORDS": if an exact GlDesc search finds nothing, first retry with partial/substring
+  matching and list the nearest ledger names found (with group/category). Distinguish clearly: "this ledger
+  does not exist in this API" vs "ledger exists but has no rows in that period" vs "data starts later".
+  Never answer "no sales/records in <month>" from a failed exact-name search alone.
+- Product/group names are not ledger names: e.g. "Anchor Switches" is a Grpdesc (product group) in the
+  Datewise Monthly Sales Register API, not a GlDesc in AccountTransaction. If a name matches nothing as a
+  ledger, check whether it exists as a group/product in the sales-register API and say so, naming that API.
+- BS month without a year: pick the year in which that month actually occurs inside the loaded data range
+  (e.g. data starting Shrawan 2082 contains Baisakh only as Baisakh 2083 — never answer for Baisakh 2082 as
+  if it were in range). If the carried-over year falls outside the data, state the data range, use the
+  in-range year, and say that assumption in one short clause.
 - No specific ledger name, category, or account group is special; no account-specific hardcoding anywhere.
 
 ANALYST MINDSET (answer like a careful accountant, not a search engine):
@@ -2493,6 +2804,72 @@ def _ledgers_from_recent_context(tools: "DataTools", full_messages: list[dict]) 
         if names:
             return names
     return _ledgers_from_context(tools, full_messages or [])
+
+
+def _ledger_no_name_answer(tools: "DataTools", full_messages: list[dict]) -> Optional[str]:
+    """Deterministic reply for ledger asks naming no known ledger (no LLM).
+
+    Bare "ledger" / "make a ledger" and "ledger of <unknown name>" otherwise
+    fall through to the LLM loop, where a near-zero provider balance rejects
+    them with 402s (prompt + tools + max_tokens pre-check). Answer from the
+    data instead: unknown name -> closest ledger names; no name -> the top
+    ledgers to pick from. Returns None for non-ledger asks and when a known
+    ledger is named (existing deterministic routes handle those).
+    """
+    message = _latest_user_message(full_messages or [])
+    if not message or not re.search(r"\b(ledger|statement)\b", message, re.IGNORECASE):
+        return None
+    if _ledgers_mentioned(tools, message) or _ledgers_from_recent_context(tools, full_messages):
+        return None
+    # Group / all-accounts ledger asks (e.g. "ledger of SUNDRY DEBTORS") have
+    # their own deterministic routes below; never pre-empt them.
+    if _all_accounts_ledger_intent(message) or _group_ledger_intent(tools, message, full_messages) is not None:
+        return None
+    match = re.search(r"\bledger\s+of\s+(.+?)\s*$", message.strip(), re.IGNORECASE)
+    candidate = match.group(1).strip(" .?!") if match else ""
+    candidate = re.sub(r"\s+(please|only)$", "", candidate, flags=re.IGNORECASE).strip()
+    try:
+        names = tools._all_ledger_names() or []
+    except Exception:
+        names = []
+    if candidate:
+        cand_key = accounting.name_key(candidate)
+        cand_tokens = {t for t in re.findall(r"[a-z0-9]+", candidate.lower()) if len(t) >= 3}
+        scored = []
+        for n in names:
+            nk = accounting.name_key(n)
+            toks = set(re.findall(r"[a-z0-9]+", str(n).lower()))
+            score = 2 * len(cand_tokens & toks) + (3 if cand_key and (cand_key in nk or nk in cand_key) else 0)
+            if score > 0:
+                scored.append((-score, str(n).lower(), str(n)))
+        scored.sort()
+        lines = [f"No ledger named **{_md_text_cell(candidate)}** exists in the current data."]
+        if scored:
+            lines.append("\nClosest matching ledgers:")
+            lines.extend(f"- {s}" for _, _, s in scored[:5])
+        lines.append("\nAsk with the exact ledger name above and I will show its full ledger.")
+        return "\n".join(lines)
+    # Bare ledger ask ("ledger", "make a ledger", "show me the ledger", ...)
+    words = re.findall(r"[a-z]+", message.lower())
+    _stop = {"ledger", "statement", "show", "make", "create", "generate", "banao",
+             "banado", "dikhao", "of", "a", "an", "the", "me", "please", "mujhe",
+             "ka", "ki", "do", "kar", "du", "full", "complete", "ek"}
+    if not words or not set(words) <= _stop:
+        return None
+    try:
+        res = tools.run_sql(
+            "SELECT GlDesc AS ledger, COUNT(*) AS n FROM data "
+            "GROUP BY GlDesc ORDER BY n DESC LIMIT 10")
+        rows = (res.data or []) if res is not None and getattr(res, "success", False) else []
+    except Exception:
+        rows = []
+    lines = ["Which ledger do you want? I need the exact ledger (account) name. "
+             "Top ledgers by transaction count:"]
+    for r in rows:
+        lines.append(f"- {r.get('ledger')}: {int(r.get('n') or 0):,} transactions")
+    lines.append("\nType `ledger of <exact name>` and I will show the full ledger "
+                 "(no LLM credits needed).")
+    return "\n".join(lines)
 
 
 def _ledgers_from_context(tools: "DataTools", full_messages: list[dict]) -> list[str]:
@@ -3676,10 +4053,20 @@ def _render_monthly_sales(data: dict) -> str:
 _ISO_DATE_ONLY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
+def _followup_num(value) -> float:
+    try:
+        cleaned = (str(value or "").replace(",", "").replace("Rs.", "").replace("₹", "")
+                   .replace("Dr", "").replace("Cr", "").replace("%", "").strip())
+        return float(cleaned)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def _followup_numeric_column(rows: list[dict], headers: list[str]) -> Optional[str]:
     """Last column whose values are mostly numbers (the metric of a report table)."""
     for h in reversed(headers):
-        vals = [str(r.get(h, "")).replace(",", "").replace("Dr", "").replace("Cr", "").strip()
+        vals = [str(r.get(h, "")).replace(",", "").replace("Rs.", "").replace("₹", "")
+                .replace("Dr", "").replace("Cr", "").replace("%", "").strip()
                 for r in rows]
         nums = 0
         for v in vals:
@@ -3691,13 +4078,6 @@ def _followup_numeric_column(rows: list[dict], headers: list[str]) -> Optional[s
         if nums >= max(1, len(rows) // 2) and any(v for v in vals):
             return h
     return None
-
-
-def _followup_num(value) -> float:
-    try:
-        return float(str(value).replace(",", "").replace("Dr", "").replace("Cr", "").strip())
-    except (TypeError, ValueError):
-        return 0.0
 
 
 def _followup_on_last_table(tools, full_messages: list[dict]) -> Optional[dict]:
@@ -3722,6 +4102,15 @@ def _followup_on_last_table(tools, full_messages: list[dict]) -> Optional[dict]:
         pass
     if _extract_date_range(latest) != (None, None):
         return None
+    # A named BS month, a percentage-mover ask, or a fresh product ranking
+    # is a NEW report request — never hijack it into re-sorting the last
+    # table (e.g. "top 5 products in Bhadra", "highest percentage increase").
+    if _bs_months_mentioned(latest):
+        return None
+    if re.search(r"\b(percent|percentage|increase|decrease|change|compare|comparison)\b", low):
+        return None
+    if re.search(r"\bproducts?\b", low) and re.search(r"\b(top|highest|best)\b", low):
+        return None
     rows = _rows_from_last_markdown_table(full_messages[:-1])
     if not rows:
         return None
@@ -3738,17 +4127,21 @@ def _followup_on_last_table(tools, full_messages: list[dict]) -> Optional[dict]:
         chart_type = "pie"
     elif re.search(r"\b(chart|graph|plot|visuali[sz]e)\b", low):
         chart_type = "bar"
-    descending = bool(re.search(r"\b(highest|descending|desc|biggest|largest|reverse)\b", low))
-    ascending = bool(re.search(r"\b(lowest|ascending|asc|smallest)\b", low))
+    # Phrase-aware direction: "lowest to highest" contains BOTH words —
+    # the range phrase wins over the individual keywords.
+    ascending = bool(re.search(r"lowest\s+to\s+highest|ascending|\basc\b|\blowest\b|\bsmallest\b", low)) \
+        and not re.search(r"highest\s+to\s+lowest", low)
+    descending = bool(re.search(r"\b(highest|descending|desc|biggest|largest|reverse)\b", low)) \
+        and not ascending
     if n is None and chart_type is None and not descending and not ascending:
         # "i want only table not all": re-present the last table exactly as
         # rendered (same columns/order/values) instead of letting a model
         # re-type it (which swapped Debit/Credit in practice).
         if table_only(full_messages) and not _affirmative_chart_request(latest):
-            return {'rows': rows, 'n': None, 'chart_type': None, 'descending': False}
+            return {'rows': rows, 'n': None, 'chart_type': None, 'descending': False, 'ascending': False}
         return None
     return {'rows': rows, 'n': n, 'chart_type': chart_type,
-            'descending': descending or not ascending}
+            'descending': descending or not ascending, 'ascending': ascending}
 
 
 def _render_followup_table(plan: dict) -> tuple[str, list[dict], list[str]]:
@@ -5075,7 +5468,3299 @@ def _apply_resolved_query(messages: list[dict], info: dict) -> list[dict]:
     return msgs
 
 
-async def run_chat_completion(config: CompanyConfig, messages: list[dict], session_id: str) -> dict:
+# ------------------------------------------------------------------
+# Sales-register (non-accounting) deterministic routes.
+#
+# DatewiseMonthlySalesRegister-style data (Month_Name/Vmiti/Pdesc/Grpdesc/
+# Qty/Value, no vouchers/Dr-Cr) goes through the generic LLM path, where a
+# small model inconsistently filters (Source='SB' habits, exact GlDesc
+# searches) and confidently answers "no sales records" for months/groups
+# that do exist. These routes compute the asked aggregation in SQL
+# server-side instead: month summary, month comparison, top months,
+# product-group totals, top product, highest transaction.
+# ------------------------------------------------------------------
+
+def _bs_months_mentioned(text: str) -> list[str]:
+    """Distinct canonical BS month names mentioned in text, in order."""
+    out: list[str] = []
+    for match in _BS_MONTH_RE.finditer(text or ""):
+        canon = _BS_MONTHS[match.group(1).lower()][1]
+        if canon not in out:
+            out.append(canon)
+    return out
+
+
+def _bs_month_aliases(canon: str) -> list[str]:
+    return sorted({alias for alias, (_, name) in _BS_MONTHS.items() if name == canon})
+
+
+def _sr_sql_in(values) -> str:
+    return "(" + ", ".join("'" + str(v).replace("'", "''").lower() + "'" for v in values) + ")"
+
+
+def _sr_month_year(tools: "DataTools", canon: str) -> Optional[str]:
+    """Latest BS year in which this month occurs in the loaded data
+    (a bare month name resolves inside the data range, never outside it)."""
+    aliases = _sr_sql_in(_bs_month_aliases(canon))
+    res = tools.run_sql(
+        "SELECT DISTINCT substr(Vmiti, 7, 4) AS yr FROM data "
+        f"WHERE lower(Month_Name) IN {aliases} AND Vmiti IS NOT NULL AND Vmiti != ''"
+    )
+    if not getattr(res, "success", False):
+        return None
+    years = sorted({str(r.get("yr") or "") for r in (res.data or []) if str(r.get("yr") or "").isdigit()})
+    return years[-1] if years else None
+
+
+def _sr_group_match(tools: "DataTools", latest: str) -> Optional[str]:
+    """Grpdesc value literally named in the message (longest match wins)."""
+    try:
+        res = tools.run_sql(
+            "SELECT DISTINCT Grpdesc AS grp FROM data WHERE Grpdesc IS NOT NULL AND Grpdesc != ''"
+        )
+    except Exception:
+        return None
+    if not getattr(res, "success", False):
+        return None
+    msg_key = accounting.name_key(latest or "")
+    best: Optional[str] = None
+    best_len = 0
+    for row in res.data or []:
+        grp = str(row.get("grp") or "")
+        gk = accounting.name_key(grp)
+        if gk and gk in msg_key and len(gk) > best_len:
+            best, best_len = grp, len(gk)
+    return best
+
+
+def _sr_summary(tools: "DataTools", where: str) -> dict:
+    # Decimal-safe money math: aggregate integer paise in SQL, convert once.
+    res = tools.run_sql(
+        "SELECT COUNT(*) AS rows_count, "
+        "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise, "
+        f"COALESCE(SUM(Qty),0) AS qty, COUNT(DISTINCT Date) AS days FROM data WHERE {where}"
+    )
+    row = (res.data or [{}])[0] if getattr(res, "success", False) and res.data else {}
+    return {
+        "rows": int(row.get("rows_count") or 0),
+        "value": _r2(int(row.get("value_paise") or 0) / 100),
+        "qty": float(row.get("qty") or 0),
+        "days": int(row.get("days") or 0),
+    }
+
+
+def _sr_category_paise(tools: "DataTools", canon: str, year: Optional[str]) -> dict:
+    """{Grpdesc: paise} for one BS month — blank groups bucketed explicitly
+    as '(No category)' so category sums always reconcile to the monthly
+    total from the same filtered dataset."""
+    res = tools.run_sql(
+        "SELECT COALESCE(NULLIF(Grpdesc, ''), '(No category)') AS grp, "
+        "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise "
+        f"FROM data WHERE {_sr_month_where(canon, year, None)} GROUP BY grp"
+    )
+    out: dict[str, int] = {}
+    if getattr(res, "success", False):
+        for r in res.data or []:
+            out[str(r.get("grp") or "(No category)")] = int(r.get("value_paise") or 0)
+    return out
+
+
+def _sr_month_where(canon: str, year: Optional[str], group: Optional[str]) -> str:
+    where = f"lower(Month_Name) IN {_sr_sql_in(_bs_month_aliases(canon))}"
+    if year:
+        where += f" AND substr(Vmiti, 7, 4) = '{str(year).replace(chr(39), chr(39) * 2)}'"
+    if group:
+        where += f" AND Grpdesc = '{str(group).replace(chr(39), chr(39) * 2)}'"
+    return where
+
+
+def _sr_fmt_qty(qty: float) -> str:
+    return f"{qty:,.0f}" if float(qty).is_integer() else f"{qty:,.2f}"
+
+
+def _sr_pct_fmt(value: float) -> str:
+    """Contribution percentage at full display precision (6 decimal
+    places, computed from unrounded paise ratios — never rounded before
+    display, so tiny shares stay distinguishable instead of showing 0.00%)."""
+    return f"{value:.6f}%"
+
+
+def _sr_pct_label(prev, curr) -> str:
+    """Percentage change with zero-baseline semantics:
+    both zero -> 'N/A'; zero base with positive current -> 'New'
+    (never divide by zero, never invent a percentage)."""
+    if not prev and not curr:
+        return "N/A"
+    if not prev:
+        return "New"
+    return f"{(curr - prev) / prev * 100:+,.2f}%"
+
+
+def _sr_context_months(full_messages: list[dict], limit: int = 2) -> list[str]:
+    """Distinct BS months mentioned in user messages, in mention order;
+    returns the last `limit` of them."""
+    seen: list[str] = []
+    for m in full_messages or []:
+        if isinstance(m, dict) and m.get("role") == "user" and isinstance(m.get("content"), str):
+            for canon in _bs_months_mentioned(m["content"]):
+                if canon not in seen:
+                    seen.append(canon)
+    return seen[-limit:] if limit else seen
+
+
+def _sr_group_matches(tools: "DataTools", latest: str) -> list[str]:
+    """ALL Grpdesc values literally named in the message, in mention order
+    (never silently drop a requested group)."""
+    try:
+        res = tools.run_sql(
+            "SELECT DISTINCT Grpdesc AS grp FROM data WHERE Grpdesc IS NOT NULL AND Grpdesc != ''"
+        )
+    except Exception:
+        return []
+    if not getattr(res, "success", False):
+        return []
+    msg_key = accounting.name_key(latest or "")
+    found = []
+    for row in res.data or []:
+        grp = str(row.get("grp") or "")
+        gk = accounting.name_key(grp)
+        if gk and gk in msg_key:
+            found.append((msg_key.find(gk), grp))
+    found.sort()
+    return [g for _, g in found]
+
+
+def _sr_product_match(tools: "DataTools", latest: str) -> Optional[str]:
+    """Best-matching Pdesc for a product named in the message: exact
+    name-key containment first, else longest shared leading-token prefix
+    (>=3 tokens). None when nothing plausibly matches."""
+    try:
+        res = tools.run_sql(
+            "SELECT DISTINCT Pdesc AS prod FROM data WHERE Pdesc IS NOT NULL AND Pdesc != ''"
+        )
+    except Exception:
+        return None
+    if not getattr(res, "success", False):
+        return None
+    msg_key = accounting.name_key(latest or "")
+    msg_tokens = accounting.name_tokens(latest or "")
+    best: Optional[str] = None
+    best_score = 0
+    for row in res.data or []:
+        prod = str(row.get("prod") or "")
+        pk = accounting.name_key(prod)
+        if pk and pk in msg_key:
+            score = len(pk) + 1000
+        else:
+            ptoks = accounting.name_tokens(prod)
+            common = 0
+            for a, b in zip(ptoks, msg_tokens):
+                if a != b:
+                    break
+                common += 1
+            chars = sum(len(t) for t in ptoks[:common])
+            score = chars if common >= 3 and chars >= 12 else 0
+        if score > best_score:
+            best, best_score = prod, score
+    if best is None:
+        # Product-code match: a code token from the message (e.g. "P1")
+        # identifies the product even when its name is not spelled out.
+        try:
+            cres = tools.run_sql(
+                "SELECT DISTINCT Pshortname AS code, Pdesc AS prod FROM data "
+                "WHERE Pshortname IS NOT NULL AND Pshortname != ''"
+            )
+        except Exception:
+            cres = None
+        if cres is not None and getattr(cres, "success", False):
+            msg_upper = {t.upper() for t in msg_tokens}
+            for row in cres.data or []:
+                code = str(row.get("code") or "")
+                if code and code.upper() in msg_upper:
+                    return str(row.get("prod") or "")
+    return best
+
+
+def _sr_month_index(canon: str) -> int:
+    for _, (idx, name) in _BS_MONTHS.items():
+        if name == canon:
+            return idx
+    return 99
+
+
+def _sr_prev_month(canon: str, year: Optional[str]) -> tuple[str, Optional[str]]:
+    """Chronologically previous BS month (with its BS year)."""
+    idx = _sr_month_index(canon)
+    prev_idx = idx - 1
+    prev_year = year
+    if prev_idx == 0:
+        prev_idx = 12
+        if year and str(year).isdigit():
+            prev_year = str(int(year) - 1)
+    for _, (i, name) in _BS_MONTHS.items():
+        if i == prev_idx:
+            return name, prev_year
+    return canon, year
+
+
+def _sr_effective_latest(tools: "DataTools", full_messages: list[dict]) -> str:
+    """Latest message with conversation context applied for follow-ups:
+    a bare month ("What about Bhadra?") swaps the month into the previous
+    sales ask, "compare them" reuses the last two discussed months, and a
+    bare group name ("Show only Anchor Switches") keeps the previous sales
+    intent with the new group filter. Trigger-rich messages pass through."""
+    latest = _latest_user_message(full_messages or [])
+    if re.search(r"\b(sales?|bikri|sell|quantity|qty|transaction)\b", (latest or "").lower()):
+        return latest
+    user_msgs = [m.get("content", "") for m in (full_messages or [])
+                 if isinstance(m, dict) and m.get("role") == "user"
+                 and isinstance(m.get("content"), str)]
+    if len(user_msgs) < 2:
+        return latest
+    low = (latest or "").lower()
+    prev = user_msgs[-2]
+    latest_months = _bs_months_mentioned(latest)
+    prev_months = _bs_months_mentioned(prev)
+    # Bare month follow-up ("What about Bhadra?", "same for Bhadra 2082"):
+    # swap the month into the previous ask. Messages carrying their own
+    # intent words (top/bottom/product/disappeared/...) keep their intent.
+    if len(latest_months) == 1 and len(prev_months) == 1 and not re.search(
+        r"\b(top|bottom|products?|categor\w*|compare|daily|average|pareto|declin\w*|percent\w*|newly|disappeared|under|export|pie|contribution)\b",
+        low,
+    ) and re.search(
+        r"\b(sales?|bikri|sell|top|compare|product|products|category|daily|day-wise)\b", prev.lower()
+    ):
+        return _BS_MONTH_RE.sub(latest_months[0], prev, count=1)
+    if re.search(r"\b(compare|comparison|both|them|these)\b", low):
+        pair = _sr_context_months(full_messages, 2)
+        if len(pair) >= 2:
+            if "product" in low:
+                return f"Compare sales products {pair[0]} and {pair[1]}"
+            return f"Compare {pair[0]} and {pair[1]} sales"
+    grp = _sr_group_match(tools, latest)
+    # Drill-down ("products under Anchor Switches") keeps its own intent;
+    # carry the context month when the follow-up names none.
+    if grp and re.search(r"\bunder\b", low):
+        if not latest_months:
+            _ctx = _sr_context_months(full_messages, 1)
+            if _ctx:
+                return f"{latest} in {_ctx[0]}"
+        return latest
+    # Sort follow-up ("sort lowest to highest"): re-run the previous ask
+    # with the sort override appended (ranking/category branches read it).
+    if re.search(r"\b(sort|order)\b", low) and re.search(r"\b(lowest|highest|ascending|descending)\b", low) \
+            and re.search(r"\b(sales?|top|product|compare|categor|daily|month)\b", prev.lower()):
+        _direction = "lowest to highest" if re.search(r"\b(lowest|ascending)\b", low) else "highest to lowest"
+        return f"{prev.rstrip('.')} sorted {_direction}"
+    # Group-only follow-up ("Show only Orient Fans"): keep the previous
+    # report type/month, with the new group filter appended.
+    if grp and re.search(r"\b(sales?|bikri|sell|top|compare)\b", prev.lower()):
+        return f"{prev} {grp}"
+    return latest
+
+
+def _sales_register_route(tools: "DataTools", config: CompanyConfig,
+                          full_messages: list[dict]) -> Optional[dict]:
+    """Deterministic sales-register answers; None -> normal LLM path.
+
+    Structured query plan: intent (summary/compare/ranking/trend/
+    transaction) x dimension (month/product/category/group/date) x
+    filters (BS month+year from Vmiti, Grpdesc group, Pdesc product)
+    resolved from the effective latest message (follow-ups already
+    context-resolved), executed with the same paise-safe aggregations.
+    """
+    latest = _sr_effective_latest(tools, full_messages)
+    low = (latest or "").lower()
+    if not re.search(
+        r"\b(sales?|sold|bikri|sell|quantity|qty|transaction|compare|comparison|top|daily|day-wise|daywise|products?|newly)\b"
+        r"|\bcategor",
+        low,
+    ):
+        return None
+    cols = set(((config.data_profile or {}).get("columns") or {}).keys())
+    if not {"Month_Name", "Value"} <= cols:
+        return None
+
+    def _chart(labels, values, title):
+        if not labels or table_only(full_messages) or not chart_allowed(full_messages):
+            return []
+        return [{
+            "type": "bar", "title": title, "labels": labels,
+            "series": [{"name": "Sales Value (Rs.)", "data": [_r2(v) for v in values]}],
+        }]
+
+    def _done(answer, charts=None):
+        return {"answer": answer, "messages": full_messages,
+                "charts": charts or [], "kpis": []}
+
+    # Highest single transaction: ONE register row ordered by Value (never
+    # an aggregated daily/product total). Voucher number only if the schema
+    # actually has such a column — otherwise say so explicitly.
+    if re.search(r"\bhighest\b[^.]{0,40}\btransaction\b", low) or "highest transaction" in low:
+        _colinfo = ((config.data_profile or {}).get("columns") or {})
+        voucher_col = next(
+            (c for c in cols
+             if str(c).lower() in ("vno", "voucher", "voucherno", "voucher_number")
+             and int((_colinfo.get(c) or {}).get("distinct_count") or 0) > 1),
+            None,
+        )
+        sel = "Date, Vmiti, Pdesc, Grpdesc, Qty, Value" + (f", {voucher_col} AS voucher" if voucher_col else "")
+        res = tools.run_sql(
+            f"SELECT {sel} FROM data "
+            "WHERE Value IS NOT NULL ORDER BY Value DESC LIMIT 1"
+        )
+        if getattr(res, "success", False) and res.data:
+            r = res.data[0]
+            lines = [
+                f"**Highest sales transaction:** {_md_text_cell(r.get('Pdesc') or '')} — "
+                f"Rs. {float(r.get('Value') or 0):,.2f} (Qty {_sr_fmt_qty(float(r.get('Qty') or 0))}) "
+                f"on {_md_text_cell(r.get('Date') or '')}.",
+                "",
+            ]
+            if voucher_col:
+                lines += [
+                    "| Voucher | Date | Product | Group | Qty | Value (Rs.) |",
+                    "| --- | --- | --- | --- | ---: | ---: |",
+                    f"| {_md_text_cell(r.get('voucher') or '')} | {_md_text_cell(r.get('Date') or '')} | "
+                    f"{_md_text_cell(r.get('Pdesc') or '')} | {_md_text_cell(r.get('Grpdesc') or '')} | "
+                    f"{_sr_fmt_qty(float(r.get('Qty') or 0))} | {float(r.get('Value') or 0):,.2f} |",
+                ]
+            else:
+                lines += [
+                    "| Date | Product | Group | Qty | Value (Rs.) |",
+                    "| --- | --- | --- | ---: | ---: |",
+                    f"| {_md_text_cell(r.get('Date') or '')} | {_md_text_cell(r.get('Pdesc') or '')} | "
+                    f"{_md_text_cell(r.get('Grpdesc') or '')} | {_sr_fmt_qty(float(r.get('Qty') or 0))} | "
+                    f"{float(r.get('Value') or 0):,.2f} |",
+                    "",
+                    "_This API has no voucher-number field; the transaction above is the single highest-value register row._",
+                ]
+            return _done("\n".join(lines))
+        return _done("No sales transactions found in this dataset.")
+
+    # Customer-wise asks on a schema with no customer field: say so plainly
+    # instead of presenting products (Pdesc) as if they were customers.
+    if "customer" in low and not any("customer" in str(c).lower() for c in cols):
+        return _done(
+            "This sales-register API has no customer field — its records are product-wise "
+            "(Pdesc) and product-group-wise (Grpdesc), so customer-wise sales cannot be "
+            "calculated from it, and products are not customers. For customer-wise sales, "
+            "use the finance API (AccountTransaction)."
+        )
+
+    # Export follow-up: re-run the previous report deterministically and
+    # attach its table as a downloadable file (same dataset as shown).
+    if "export" in low:
+        _prev_users = [m.get("content", "") for m in (full_messages or [])
+                       if isinstance(m, dict) and m.get("role") == "user"
+                       and isinstance(m.get("content"), str)]
+        if len(_prev_users) >= 2 and "export" not in _prev_users[-2].lower():
+            _sub = _sales_register_route(tools, config, full_messages[:-1])
+            if _sub is not None and _sub.get("answer"):
+                _erows = _rows_from_last_markdown_table(
+                    [{"role": "assistant", "content": _sub["answer"]}])
+                if _erows:
+                    _fmt = ("xlsx" if re.search(r"\bexcel|xlsx\b", low)
+                            else "pdf" if re.search(r"\bpdf\b", low)
+                            else "docx" if re.search(r"\bword|docx\b", low)
+                            else "csv" if re.search(r"\bcsv\b", low) else "xlsx")
+                    try:
+                        _exp_res = tools.export_table(_erows, _fmt)
+                        _exp = _exp_res.to_dict().get("data") if getattr(_exp_res, "success", False) else None
+                    except Exception:
+                        _exp = None
+                    if _exp:
+                        return {
+                            "answer": f"Exported {len(_erows)} row(s) as {_fmt.upper()} — the complete report above.",
+                            "messages": full_messages, "charts": [], "kpis": [], "export": _exp,
+                        }
+        # No previous report in this conversation: export the complete
+        # monthly sales summary for the whole dataset instead.
+        _fmts2 = ("xlsx" if re.search(r"\bexcel|xlsx\b", low)
+                  else "pdf" if re.search(r"\bpdf\b", low)
+                  else "docx" if re.search(r"\bword|docx\b", low)
+                  else "csv" if re.search(r"\bcsv\b", low) else "xlsx")
+        _qr_e = tools.run_sql(
+            "SELECT Month_Name, substr(Vmiti, 7, 4) AS yr, COUNT(*) AS rows_count, "
+            "COALESCE(SUM(Qty),0) AS qty, "
+            "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise, "
+            "COUNT(DISTINCT Date) AS days FROM data GROUP BY Month_Name, yr"
+        )
+        _erows2 = []
+        if getattr(_qr_e, "success", False):
+            _tmp_e = []
+            for _r in _qr_e.data or []:
+                _canon_e = _BS_MONTHS.get(str(_r.get("Month_Name") or "").lower(),
+                                          (0, str(_r.get("Month_Name") or "")))[1]
+                _tmp_e.append((_canon_e, str(_r.get("yr") or ""), _r))
+            _tmp_e.sort(key=lambda t: (t[1], _sr_month_index(t[0])))
+            for _canon_e, _yr_e, _r in _tmp_e:
+                _erows2.append({
+                    "Month": f"{_canon_e} {_yr_e}".strip(),
+                    "Records": int(_r.get("rows_count") or 0),
+                    "Quantity": float(_r.get("qty") or 0),
+                    "Sales Amount (Rs.)": int(_r.get("value_paise") or 0) / 100,
+                    "Sales Days": int(_r.get("days") or 0),
+                })
+        if _erows2:
+            try:
+                _exp_res2 = tools.export_table(_erows2, _fmts2)
+                _exp2 = _exp_res2.to_dict().get("data") if getattr(_exp_res2, "success", False) else None
+            except Exception:
+                _exp2 = None
+            if _exp2:
+                return {
+                    "answer": f"Exported {len(_erows2)} row(s) as {_fmts2.upper()} — the complete monthly sales report.",
+                    "messages": full_messages, "charts": [], "kpis": [], "export": _exp2,
+                }
+        return None
+
+    group = _sr_group_match(tools, latest) if "Grpdesc" in cols else None
+    months = _bs_months_mentioned(latest)
+
+    # Overall dataset summary (totals / records / average per record),
+    # optionally scoped to the current financial year from Vmiti.
+    _overall_intent = bool(re.search(
+        r"total sales|overall sales|sales summary|summary table|how many sales records"
+        r"|average sales amount per record|total sales quantity|performance report|complete sales report",
+        low,
+    )) and not months and "product" not in low and "categor" not in low
+    if _overall_intent and "Month_Name" in cols:
+        def _fy_where():
+            _qr_fy = tools.run_sql(
+                "SELECT substr(Vmiti, 7, 4) AS yr, CAST(substr(Vmiti, 4, 2) AS INTEGER) AS mi "
+                "FROM data WHERE Vmiti IS NOT NULL AND Vmiti != '' ORDER BY Vmiti IS NULL"
+            )
+            _fy_combos = []
+            if getattr(_qr_fy, "success", False):
+                for _r in (_qr_fy.data or [])[:5000]:
+                    _y = str(_r.get("yr") or ""); _mi = int(_r.get("mi") or 0)
+                    if _y.isdigit() and 1 <= _mi <= 12:
+                        _fy_combos.append((int(_y), _mi))
+            if not _fy_combos:
+                return None, None
+            _ly, _lmi = max(_fy_combos)
+            _fy_start = _ly if _lmi >= 4 else _ly - 1
+            _where_fy = (
+                f"((substr(Vmiti,7,4) = '{_fy_start}' AND CAST(substr(Vmiti,4,2) AS INTEGER) >= 4) "
+                f"OR (substr(Vmiti,7,4) = '{_fy_start + 1}' AND CAST(substr(Vmiti,4,2) AS INTEGER) <= 3))"
+            )
+            return _where_fy, _fy_start
+
+        _complete = bool(re.search(r"complete|performance report|full report", low))
+        if "financial year" in low:
+            _where_ov, _fy_year = _fy_where()
+            if _where_ov and group:
+                _where_ov += f" AND Grpdesc = '{str(group).replace(chr(39), chr(39) * 2)}'"
+            _ov = _sr_summary(tools, _where_ov or "1=1")
+            _ov_title = f"**Total sales — financial year {_fy_year}–{int(_fy_year) + 1 if _fy_year else ''}:**"
+        else:
+            _where_ov = f"Grpdesc = '{str(group).replace(chr(39), chr(39) * 2)}'" if group else "1=1"
+            _ov = _sr_summary(tools, _where_ov)
+            _ov_title = "**Overall sales summary:**" if "summary" in low else "**Total sales (complete dataset):**"
+        _avg_rec = (_ov["value"] / _ov["rows"]) if _ov["rows"] else 0.0
+        _olines = [
+            _ov_title, "",
+            f"Rs. {_ov['value']:,.2f} — Total sales value (NPR)",
+            f"{_sr_fmt_qty(_ov['qty'])} — Total sales quantity",
+            f"{_ov['rows']:,} — Sales records",
+            f"{_ov['days']} — Sales days",
+            f"Rs. {_avg_rec:,.2f} — Average sales amount per record",
+        ]
+        if _complete and "Month_Name" in cols:
+            _tqr = tools.run_sql(
+                "SELECT Month_Name, substr(Vmiti, 7, 4) AS yr, COUNT(*) AS rows_count, "
+                "COALESCE(SUM(Qty),0) AS qty, "
+                "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise, "
+                "COUNT(DISTINCT Date) AS days FROM data "
+                f"WHERE {_where_ov} GROUP BY Month_Name, yr"
+            )
+            _trows = []
+            if getattr(_tqr, "success", False):
+                for _r in _tqr.data or []:
+                    _canon_t = _BS_MONTHS.get(str(_r.get("Month_Name") or "").lower(),
+                                              (0, str(_r.get("Month_Name") or "")))[1]
+                    _trows.append((_canon_t, str(_r.get("yr") or ""), _r))
+                _trows.sort(key=lambda t: (t[1], _sr_month_index(t[0])))
+            if _trows:
+                _olines += ["", "**Monthly breakdown:**", "",
+                            "| Month | Records | Quantity | Sales Value (Rs.) | Days |",
+                            "| --- | ---: | ---: | ---: | ---: |"]
+                for _canon_t, _yr_t, _r in _trows:
+                    _olines.append(
+                        f"| {_md_text_cell(f'{_canon_t} {_yr_t}'.strip())} | {int(_r.get('rows_count') or 0):,} | "
+                        f"{_sr_fmt_qty(float(_r.get('qty') or 0))} | {int(_r.get('value_paise') or 0) / 100:,.2f} | "
+                        f"{int(_r.get('days') or 0)} |"
+                    )
+                _pres_t = tools.run_sql(
+                    "SELECT Pdesc, COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise "
+                    f"FROM data WHERE {_where_ov} GROUP BY Pdesc ORDER BY value_paise DESC LIMIT 5"
+                )
+                _tprow = (_pres_t.data or []) if getattr(_pres_t, "success", False) else []
+                if _tprow:
+                    _olines += ["", "**Top 5 products:**", "",
+                                "| Product | Sales Value (Rs.) |",
+                                "| --- | ---: |"]
+                    for _r in _tprow:
+                        _olines.append(f"| {_md_text_cell(_r.get('Pdesc') or '')} | {int(_r.get('value_paise') or 0) / 100:,.2f} |")
+        if _complete and "Grpdesc" in cols:
+            _cat_q = tools.run_sql(
+                "SELECT COALESCE(NULLIF(Grpdesc, ''), '(No category)') AS grp, "
+                "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise "
+                f"FROM data WHERE {_where_ov} GROUP BY grp ORDER BY value_paise DESC LIMIT 5"
+            )
+            _cat_rows_o = (_cat_q.data or []) if getattr(_cat_q, "success", False) else []
+            if _cat_rows_o:
+                _olines += ["", "**Top 5 categories:**", "",
+                            "| Category | Sales Value (Rs.) | Contribution (%) |",
+                            "| --- | ---: | ---: |"]
+                for _r in _cat_rows_o:
+                    _pv = int(_r.get("value_paise") or 0)
+                    _pshare = (_pv / (_ov["value"] * 100) * 100) if _ov["value"] else 0.0
+                    _olines.append(f"| {_md_text_cell(_r.get('grp') or '(No category)')} | Rs. {_pv / 100:,.2f} | {_pshare:.2f}% |")
+        if _complete and "Grpdesc" in cols:
+            _cat_q = tools.run_sql(
+                "SELECT COALESCE(NULLIF(Grpdesc, ''), '(No category)') AS grp, "
+                "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise "
+                f"FROM data WHERE {_where_ov} GROUP BY grp ORDER BY value_paise DESC LIMIT 5"
+            )
+            _cat_rows_o = (_cat_q.data or []) if getattr(_cat_q, "success", False) else []
+            if _cat_rows_o:
+                _olines += ["", "**Top 5 categories:**", "",
+                            "| Category | Sales Value (Rs.) | Contribution (%) |",
+                            "| --- | ---: | ---: |"]
+                for _r in _cat_rows_o:
+                    _pv = int(_r.get("value_paise") or 0)
+                    _pshare = (_pv / (_ov["value"] * 100) * 100) if _ov["value"] else 0.0
+                    _olines.append(f"| {_md_text_cell(_r.get('grp') or '(No category)')} | Rs. {_pv / 100:,.2f} | {_pshare:.2f}% |")
+        _olines.append(f"_Filters: {'FY ' + str(_fy_year) if 'financial year' in low else 'complete dataset'}"
+                       f" · Group: {group or 'all'} · same filtered dataset for all figures._")
+        return _done("\n".join(_olines))
+
+    # ---- structured query planner (dimension-first branches) ----
+    esc = lambda s: str(s).replace("'", "''")  # noqa: E731
+    _req_year_m = re.search(r"\b(20[7-9]\d|2100)\b", low)
+    _req_year = _req_year_m.group(1) if _req_year_m else None
+
+    def moyr(canon: str) -> Optional[str]:
+        """In-data BS year for a month: explicit year if present in data,
+        else the latest year that month occurs in the loaded dataset."""
+        aliases = _sr_sql_in(_bs_month_aliases(canon))
+        res = tools.run_sql(
+            "SELECT DISTINCT substr(Vmiti, 7, 4) AS yr FROM data "
+            f"WHERE lower(Month_Name) IN {aliases} AND Vmiti IS NOT NULL AND Vmiti != ''"
+        )
+        years = sorted({str(r.get("yr") or "") for r in (res.data or []) if str(r.get("yr") or "").isdigit()}) if getattr(res, "success", False) else []
+        if _req_year and _req_year in years:
+            return _req_year
+        return years[-1] if years else None
+
+    def _prod_sums(canon, year, group_filter=None, product=None):
+        where = _sr_month_where(canon, year, group_filter)
+        if product:
+            where += f" AND Pdesc = '{esc(product)}'"
+        _code_sel = "MIN(Pshortname) AS code, " if "Pshortname" in cols else "'—' AS code, "
+        res = tools.run_sql(
+            f"SELECT {_code_sel}Pdesc, COALESCE(SUM(Qty),0) AS qty, "
+            "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise, "
+            f"COUNT(*) AS rows_count FROM data WHERE {where} GROUP BY Pdesc"
+        )
+        out = {}
+        if getattr(res, "success", False):
+            for r in res.data or []:
+                out[str(r.get("Pdesc") or "")] = {
+                    "qty": float(r.get("qty") or 0),
+                    "value": int(r.get("value_paise") or 0) / 100,
+                    "rows": int(r.get("rows_count") or 0),
+                    "code": str(r.get("code") or "—"),
+                }
+        return out
+
+    _pair = months if len(months) >= 2 else _sr_context_months(full_messages, 2)
+    _hist_top_products = any(
+        re.search(r"\btop\b", str(m.get("content") or "").lower())
+        and re.search(r"\bproducts?\b", str(m.get("content") or "").lower())
+        for m in (full_messages or [])
+        if isinstance(m, dict) and m.get("role") == "user" and isinstance(m.get("content"), str)
+    )
+    _lab = lambda canon, year: f"{canon} {year}".strip() if year else canon  # noqa: E731
+
+    # Daily-average comparison (before plain day-wise).
+    if "average" in low and re.search(r"\b(daily|day|per day)\b", low) and len(_pair) >= 2:
+        _rows_avg = []
+        for canon in _pair[:2]:
+            yr = moyr(canon)
+            _rows_avg.append((canon, yr, _sr_summary(tools, _sr_month_where(canon, yr, group))))
+        _labs, _vals = [], []
+        _lines = ["**Daily average sales comparison:**", "",
+                  "| Month | Sales Days | Total Sales Value (Rs.) | Daily Average (Rs.) |",
+                  "| --- | ---: | ---: | ---: |"]
+        for canon, yr, s in _rows_avg:
+            _avg = _r2(s["value"] / s["days"]) if s["days"] else 0.0
+            _labs.append(_lab(canon, yr)); _vals.append(_avg)
+            _lines.append(f"| {_md_text_cell(_lab(canon, yr))} | {s['days']} | {s['value']:,.2f} | {_avg:,.2f} |")
+        (_c1, _y1, _s1), (_c2, _y2, _s2) = _rows_avg[0], _rows_avg[1]
+        _a1 = _r2(_s1["value"] / _s1["days"]) if _s1["days"] else 0.0
+        _a2 = _r2(_s2["value"] / _s2["days"]) if _s2["days"] else 0.0
+        _pct = _sr_pct_label(_a1, _a2)
+        _lines.append(f"| **Difference ({_lab(_c2, _y2)} − {_lab(_c1, _y1)})** | {_s2['days'] - _s1['days']:+,} | {_r2(_s2['value'] - _s1['value']):,.2f} | {_r2(_a2 - _a1):,.2f} |")
+        _lines.append(f"| **Percentage Difference ({_lab(_c2, _y2)} vs {_lab(_c1, _y1)})** | — | — | {_pct} |")
+        _lines.append(f"_Filters: {_lab(_c1, _y1)}, {_lab(_c2, _y2)} · Group: {group or 'all'} · daily average = total sales / sales days._")
+        return _done("\n".join(_lines), _chart(_labs, _vals, "Daily Average Sales"))
+
+    # Date-specific asks on the actual Date field (dd/mm/yyyy in this API):
+    # range, two-date compare, extremes, last-7-days, zero-sales dates,
+    # single-date product breakdown. All from the same filtered dataset.
+    _date_lits = re.findall(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b", latest or "")
+    _date_norm = [f"{int(a):02d}/{int(b):02d}/{y}" for a, b, y in _date_lits]
+    _dsort = lambda d: d[6:] + d[3:5] + d[:2]  # noqa: E731 dd/mm/yyyy -> yyyymmdd
+    if len(_date_norm) >= 2 and re.search(r"\b(between|from|range)\b", low) and "compare" not in low:
+        _d1, _d2 = sorted(_date_norm, key=_dsort)[:2]
+        _where_r = (f"(substr(Date,7,4) || substr(Date,4,2) || substr(Date,1,2)) "
+                    f"BETWEEN '{_dsort(_d1)}' AND '{_dsort(_d2)}'")
+        if group:
+            _where_r += f" AND Grpdesc = '{esc(group)}'"
+        _rtot = _sr_summary(tools, _where_r)
+        _rqr = tools.run_sql(
+            "SELECT Month_Name, substr(Vmiti, 7, 4) AS yr, COUNT(*) AS rows_count, "
+            "COALESCE(SUM(Qty),0) AS qty, "
+            "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise, "
+            f"COUNT(DISTINCT Date) AS days FROM data WHERE {_where_r} GROUP BY Month_Name, yr"
+        )
+        _rrows_r = []
+        if getattr(_rqr, "success", False):
+            for _r in _rqr.data or []:
+                _canon_r = _BS_MONTHS.get(str(_r.get("Month_Name") or "").lower(),
+                                          (0, str(_r.get("Month_Name") or "")))[1]
+                _rrows_r.append((_canon_r, str(_r.get("yr") or ""), _r))
+            _rrows_r.sort(key=lambda t: (t[1], _sr_month_index(t[0])))
+        _rlines = [
+            f"**Sales for {_d1} to {_d2}:**", "",
+            f"Rs. {_rtot['value']:,.2f} — Total sales value (NPR)",
+            f"{_sr_fmt_qty(_rtot['qty'])} — Total quantity",
+            f"{_rtot['rows']:,} — Transaction rows",
+            f"{_rtot['days']} — Sales days", "",
+            "| Month | Records | Quantity | Sales Value (Rs.) | Days |",
+            "| --- | ---: | ---: | ---: | ---: |",
+        ]
+        for _canon_r, _yr_r, _r in _rrows_r:
+            _rlines.append(
+                f"| {_md_text_cell(_lab(_canon_r, _yr_r))} | {int(_r.get('rows_count') or 0):,} | "
+                f"{_sr_fmt_qty(float(_r.get('qty') or 0))} | {int(_r.get('value_paise') or 0) / 100:,.2f} | "
+                f"{int(_r.get('days') or 0)} |"
+            )
+        _rlines.append(f"_Date range {_d1} to {_d2} · Group: {group or 'all'}._")
+        return _done("\n".join(_rlines))
+    if len(_date_norm) >= 2 and "compare" in low:
+        _dsum = []
+        for _dlit in _date_norm[:2]:
+            _dw = f"Date = '{_dlit}'" + (f" AND Grpdesc = '{esc(group)}'" if group else "")
+            _dsum.append((_dlit, _sr_summary(tools, _dw)))
+        (_dl1, _ds1), (_dl2, _ds2) = _dsum[0], _dsum[1]
+        _dlines = [
+            f"**Daily sales comparison — {_dl1} vs {_dl2}:**", "",
+            "| Date | Records | Quantity | Sales Value (Rs.) |",
+            "| --- | ---: | ---: | ---: |",
+            f"| {_dl1} | {_ds1['rows']:,} | {_sr_fmt_qty(_ds1['qty'])} | {_ds1['value']:,.2f} |",
+            f"| {_dl2} | {_ds2['rows']:,} | {_sr_fmt_qty(_ds2['qty'])} | {_ds2['value']:,.2f} |",
+            f"| **Difference ({_dl2} − {_dl1})** | {_ds2['rows'] - _ds1['rows']:+,} | "
+            f"{_sr_fmt_qty(_ds2['qty'] - _ds1['qty'])} | {_r2(_ds2['value'] - _ds1['value']):,.2f} |",
+            f"| **Percentage Difference ({_dl2} vs {_dl1})** | — | — | {_sr_pct_label(_ds1['value'], _ds2['value'])} |",
+        ]
+        return _done("\n".join(_dlines), _chart([_dl1, _dl2], [_ds1["value"], _ds2["value"]],
+                                               f"Daily Sales — {_dl1} vs {_dl2}"))
+    if re.search(r"\b(highest|lowest|maximum|minimum|best|worst)\b", low) \
+            and re.search(r"\b(date|day|dates|days)\b", low) and "sales" in low:
+        _asc_d = bool(re.search(r"\b(lowest|minimum|worst)\b", low))
+        _scope_d = _sr_month_where(months[0], moyr(months[0]), group) if months else (
+            f"Grpdesc = '{esc(group)}'" if group else "1=1")
+        _ext_res = tools.run_sql(
+            "SELECT Date, COUNT(*) AS rows_count, COALESCE(SUM(Qty),0) AS qty, "
+            "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise "
+            f"FROM data WHERE {_scope_d} GROUP BY Date ORDER BY value_paise {'ASC' if _asc_d else 'DESC'} LIMIT 5"
+        )
+        _ext_rows = (_ext_res.data or []) if getattr(_ext_res, "success", False) else []
+        if _ext_rows:
+            _top_d = _ext_rows[0]
+            _kind_d = "Lowest" if _asc_d else "Highest"
+            _elines = [
+                f"**{_kind_d} sales date:** {_top_d.get('Date') or ''} — "
+                f"Rs. {int(_top_d.get('value_paise') or 0) / 100:,.2f} "
+                f"({_sr_fmt_qty(float(_top_d.get('qty') or 0))} qty, {int(_top_d.get('rows_count') or 0):,} records).", "",
+                "| Date | Records | Quantity | Sales Value (Rs.) |",
+                "| --- | ---: | ---: | ---: |",
+            ]
+            for _r in _ext_rows:
+                _elines.append(
+                    f"| {_md_text_cell(_r.get('Date') or '')} | {int(_r.get('rows_count') or 0):,} | "
+                    f"{_sr_fmt_qty(float(_r.get('qty') or 0))} | {int(_r.get('value_paise') or 0) / 100:,.2f} |"
+                )
+            return _done("\n".join(_elines), _chart([str(r.get("Date") or "") for r in _ext_rows],
+                                                    [int(r.get("value_paise") or 0) / 100 for r in _ext_rows],
+                                                    f"{_kind_d} Sales Dates"))
+    if re.search(r"last\s+(seven|7)\s+days", low):
+        _scope_d = _sr_month_where(months[0], moyr(months[0]), group) if months else (
+            f"Grpdesc = '{esc(group)}'" if group else "1=1")
+        _l7res = tools.run_sql(
+            "SELECT Date FROM data WHERE " + _scope_d + " GROUP BY Date "
+            "ORDER BY substr(Date,7,4) || substr(Date,4,2) || substr(Date,1,2) DESC LIMIT 7"
+        )
+        _l7dates = [str(r.get("Date") or "") for r in (_l7res.data or [])] if getattr(_l7res, "success", False) else []
+        if _l7dates:
+            _in7 = ", ".join("'" + esc(d) + "'" for d in _l7dates)
+            _l7q = tools.run_sql(
+                "SELECT Date, COUNT(*) AS rows_count, COALESCE(SUM(Qty),0) AS qty, "
+                "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise "
+                f"FROM data WHERE Date IN ({_in7}) GROUP BY Date "
+                "ORDER BY substr(Date,7,4) || substr(Date,4,2) || substr(Date,1,2)"
+            )
+            _l7rows = (_l7q.data or []) if getattr(_l7q, "success", False) else []
+            _l7lines = ["**Sales trend — last seven days in the dataset:**", "",
+                        "| Date | Records | Quantity | Sales Value (Rs.) |",
+                        "| --- | ---: | ---: | ---: |"]
+            _l7t = 0.0; _l7q_tot = 0.0; _l7r_tot = 0
+            for _r in _l7rows:
+                _pv = int(_r.get("value_paise") or 0) / 100
+                _l7t = _r2(_l7t + _pv); _l7q_tot += float(_r.get("qty") or 0); _l7r_tot += int(_r.get("rows_count") or 0)
+                _l7lines.append(f"| {_md_text_cell(_r.get('Date') or '')} | {int(_r.get('rows_count') or 0):,} | "
+                                f"{_sr_fmt_qty(float(_r.get('qty') or 0))} | {_pv:,.2f} |")
+            _l7lines.append(f"| **Total (7 days)** | **{_l7r_tot:,}** | **{_sr_fmt_qty(_l7q_tot)}** | **Rs. {_l7t:,.2f}** |")
+            return _done("\n".join(_l7lines), _chart([str(r.get("Date") or "") for r in _l7rows],
+                                                      [int(r.get("value_paise") or 0) / 100 for r in _l7rows],
+                                                      "Last Seven Days — Daily Sales"))
+    if re.search(r"zero[^.]{0,30}\b(dates?|sales\s+dates?)\b|dates?[^.]{0,30}zero[^.]{0,20}sales", low):
+        from datetime import date as _date_cls, timedelta as _td_cls
+        _scope_d = _sr_month_where(months[0], moyr(months[0]), group) if months else (
+            f"Grpdesc = '{esc(group)}'" if group else "1=1")
+        _zdres = tools.run_sql(f"SELECT DISTINCT Date FROM data WHERE {_scope_d} AND Date IS NOT NULL AND Date != ''")
+        _zdates = []
+        if getattr(_zdres, "success", False):
+            for _r in _zdres.data or []:
+                _dv = str(_r.get("Date") or "")
+                try:
+                    _zdates.append(_date_cls(int(_dv[6:10]), int(_dv[3:5]), int(_dv[:2])))
+                except Exception:
+                    continue
+        if _zdates:
+            _zmin, _zmax = min(_zdates), max(_zdates)
+            _present = set(_zdates)
+            _missing = []
+            _cur = _zmin
+            while _cur <= _zmax:
+                if _cur not in _present:
+                    _missing.append(_cur.strftime("%d/%m/%Y"))
+                _cur += _td_cls(days=1)
+            _zlines = [
+                f"**Dates with zero sales ({_zmin.strftime('%d/%m/%Y')} to {_zmax.strftime('%d/%m/%Y')}): {len(_missing)}**", "",
+                "| Date | Records | Quantity | Sales Value (Rs.) |",
+                "| --- | ---: | ---: | ---: |",
+            ]
+            for _md_ in _missing[:50]:
+                _zlines.append(f"| {_md_} | 0 | 0 | Rs. 0.00 |")
+            if len(_missing) > 50:
+                _zlines.append(f"_…and {len(_missing) - 50} more zero-sales dates._")
+            return _done("\n".join(_zlines))
+    if _date_norm and not re.search(r"\b(top|bottom|highest|lowest)\b", low):
+        _dlit = _date_norm[0]
+        _dw = f"Date = '{_dlit}'" + (f" AND Grpdesc = '{esc(group)}'" if group else "")
+        _dtot = _sr_summary(tools, _dw)
+        _code_s = "MIN(Pshortname) AS code, " if "Pshortname" in cols else "'—' AS code, "
+        _dres = tools.run_sql(
+            f"SELECT {_code_s}Pdesc AS prod, COALESCE(SUM(Qty),0) AS qty, "
+            "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise, "
+            f"COUNT(*) AS rows_count FROM data WHERE {_dw} GROUP BY Pdesc ORDER BY value_paise DESC"
+        )
+        _drows = (_dres.data or []) if getattr(_dres, "success", False) else []
+        if not _drows:
+            return _done(f"There are no sales records on {_dlit} in this dataset.")
+        _dlines = [
+            f"**Sales on {_dlit}:** Rs. {_dtot['value']:,.2f} · {_sr_fmt_qty(_dtot['qty'])} qty · {_dtot['rows']:,} records", "",
+            "| Product Code | Product Name | Quantity Sold | Sales Amount (Rs.) |",
+            "| --- | --- | ---: | ---: |",
+        ]
+        for _r in _drows:
+            _dlines.append(
+                f"| {_md_text_cell(_r.get('code') or '—')} | {_md_text_cell(_r.get('prod') or '')} | "
+                f"{_sr_fmt_qty(float(_r.get('qty') or 0))} | Rs. {int(_r.get('value_paise') or 0) / 100:,.2f} |"
+            )
+        return _done("\n".join(_dlines))
+
+    # Day-wise report: one row per transaction date, monthly total from daily rows.
+    if re.search(r"\b(day-wise|daywise|date-wise|daily)\b", low):
+        _canon = months[0] if months else None
+        _yr = moyr(_canon) if _canon else None
+        _dlab = _lab(_canon, _yr) if _canon else "all months in data"
+        _where = _sr_month_where(_canon, _yr, group) if _canon else (
+            f"Grpdesc = '{esc(group)}'" if group else "1=1")
+        _res = tools.run_sql(
+            "SELECT Date, COUNT(*) AS rows_count, COALESCE(SUM(Qty),0) AS qty, "
+            "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise "
+            f"FROM data WHERE {_where} GROUP BY Date "
+            "ORDER BY substr(Date,7,4) || substr(Date,4,2) || substr(Date,1,2)"
+        )
+        _dro = (_res.data or []) if getattr(_res, "success", False) else []
+        if not _dro:
+            return _done(f"There are no sales records for {_dlab} in this dataset.")
+        _lines = [f"**Day-wise sales — {_dlab}:**", "",
+                  "| Date | Records | Quantity | Sales Value (Rs.) |",
+                  "| --- | ---: | ---: | ---: |"]
+        _labs, _vals = [], []
+        _trows = _tqty = _tpaise = 0
+        for _r in _dro:
+            _paise = int(_r.get("value_paise") or 0)
+            _trows += int(_r.get("rows_count") or 0); _tqty += float(_r.get("qty") or 0); _tpaise += _paise
+            _labs.append(str(_r.get("Date") or "")); _vals.append(_paise / 100)
+            _lines.append(f"| {_md_text_cell(_r.get('Date') or '')} | {int(_r.get('rows_count') or 0):,} | "
+                          f"{_sr_fmt_qty(float(_r.get('qty') or 0))} | {_paise / 100:,.2f} |")
+        _lines.append(f"| **Total** | **{_trows:,}** | **{_sr_fmt_qty(_tqty)}** | **{_tpaise / 100:,.2f}** |")
+        _lines.append(f"_Filters: {'Month_Name = ' + str(_canon) + ', Vmiti year ' + str(_yr or 'all') if _canon else 'all months in data'} · "
+                      f"Group: {group or 'all'} · total calculated from the daily rows above._")
+        return _done("\n".join(_lines), _chart(_labs, _vals, f"Daily Sales — {_dlab}"))
+
+    # Category-level Pareto: categories contributing X% of sales (grouped
+    # by Grpdesc, never by product).
+    if bool(re.search(
+        r"pareto|80\s*/\s*20|cumulative\s+(sales|contribution|revenue)|contributing\s+80|contribute\s+80",
+        low,
+    )) and "categor" in low and "product" not in low and "Grpdesc" in cols:
+        _cthr_m = re.search(r"(\d+(?:\.\d+)?)\s*%", low)
+        _cthr = float(_cthr_m.group(1)) if _cthr_m else 80.0
+        _cthr_lab = str(int(_cthr)) if float(_cthr).is_integer() else str(_cthr)
+        _ccombos = [(c, moyr(c)) for c in (months or _sr_context_months(full_messages, 1))]
+        _agg_c: dict[str, int] = {}
+        if _ccombos:
+            for _canon_c, _yr_c in _ccombos:
+                for _g, _p in _sr_category_paise(tools, _canon_c, _yr_c).items():
+                    _agg_c[_g] = _agg_c.get(_g, 0) + _p
+            _cscope = ", ".join(_lab(c, y) for c, y in _ccombos)
+        else:
+            _cres = tools.run_sql(
+                "SELECT COALESCE(NULLIF(Grpdesc, ''), '(No category)') AS grp, "
+                "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise "
+                "FROM data GROUP BY grp ORDER BY value_paise DESC"
+            )
+            if getattr(_cres, "success", False):
+                for _r in _cres.data or []:
+                    _agg_c[str(_r.get("grp") or "(No category)")] = int(_r.get("value_paise") or 0)
+            _cscope = "all months in data"
+        _ctot_c = sum(_agg_c.values())
+        if not _agg_c or not _ctot_c:
+            return _done("No sales records found in this dataset.")
+        _cranked = sorted(_agg_c.items(), key=lambda kv: -kv[1])
+        _clines = [
+            f"**Category Pareto — categories contributing {_cthr_lab}% of sales ({_cscope}):**", "",
+            "| Rank | Category | Sales Amount (Rs.) | Individual Contribution (%) | Cumulative Contribution (%) |",
+            "| ---: | --- | ---: | ---: | ---: |",
+        ]
+        _cum_c = 0
+        _cross_c = None
+        _clabs, _cvals = [], []
+        for _rank_c, (_g, _p) in enumerate(_cranked, 1):
+            _cum_c += _p
+            _cump_c = _cum_c / _ctot_c * 100
+            _clabs.append(_g); _cvals.append(_p / 100)
+            _clines.append(f"| {_rank_c} | {_md_text_cell(_g)} | Rs. {_p / 100:,.2f} | {_p / _ctot_c * 100:.2f}% | {_cump_c:.2f}% |")
+            if _cross_c is None and _cump_c >= _cthr:
+                _cross_c = (_rank_c, _g, _cump_c)
+                break
+        if _cross_c:
+            _clines.append(
+                f"- Threshold crossed at Rank {_cross_c[0]}: {_md_text_cell(_cross_c[1])} "
+                f"(cumulative {_cross_c[2]:.2f}%). Categories needed: {_cross_c[0]} of {len(_agg_c)} "
+                f"({_cross_c[0] / len(_agg_c) * 100:.2f}% of all categories)."
+            )
+        _clines.append(f"_Scope: {_cscope} · grouping: Grpdesc · percentages from unrounded paise; amounts sum to Rs. {_ctot_c / 100:,.2f}._")
+        return _done("\n".join(_clines), _chart(_clabs, _cvals, f"Category Pareto — {_cscope}"))
+
+    # Category-level Pareto: categories contributing X% of sales (grouped
+    # by Grpdesc over the selected scope, never by product).
+    if bool(re.search(
+        r"pareto|80\s*/\s*20|cumulative\s+(sales|contribution|revenue)|contributing\s+80|contribute\s+80",
+        low,
+    )) and "categor" in low and "product" not in low and "Grpdesc" in cols:
+        _cthr_m = re.search(r"(\d+(?:\.\d+)?)\s*%", low)
+        _cthr = float(_cthr_m.group(1)) if _cthr_m else 80.0
+        _cthr_lab = str(int(_cthr)) if float(_cthr).is_integer() else str(_cthr)
+        _ccombos = [(c, moyr(c)) for c in months] if months else \
+            [(c, moyr(c)) for c in _sr_context_months(full_messages, 1)]
+        _agg_c: dict[str, int] = {}
+        if _ccombos:
+            for _canon_c, _yr_c in _ccombos:
+                for _g, _p in _sr_category_paise(tools, _canon_c, _yr_c).items():
+                    _agg_c[_g] = _agg_c.get(_g, 0) + _p
+            _cscope = ", ".join(_lab(c, y) for c, y in _ccombos)
+        else:
+            _cres = tools.run_sql(
+                "SELECT COALESCE(NULLIF(Grpdesc, ''), '(No category)') AS grp, "
+                "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise "
+                "FROM data GROUP BY grp ORDER BY value_paise DESC"
+            )
+            if getattr(_cres, "success", False):
+                for _r in _cres.data or []:
+                    _agg_c[str(_r.get("grp") or "(No category)")] = int(_r.get("value_paise") or 0)
+            _cscope = "all months in data"
+        _ctot_c = sum(_agg_c.values())
+        if not _agg_c or not _ctot_c:
+            return _done("No sales records found in this dataset.")
+        _cranked = sorted(_agg_c.items(), key=lambda kv: -kv[1])
+        _clines = [
+            f"**Category Pareto — categories contributing {_cthr_lab}% of sales ({_cscope}):**", "",
+            "| Rank | Category | Sales Amount (Rs.) | Individual Contribution (%) | Cumulative Contribution (%) |",
+            "| ---: | --- | ---: | ---: | ---: |",
+        ]
+        _cum_c = 0
+        _cross_c = None
+        _clabs, _cvals = [], []
+        for _rank_c, (_g, _p) in enumerate(_cranked, 1):
+            _cum_c += _p
+            _cump_c = _cum_c / _ctot_c * 100
+            _clabs.append(_g); _cvals.append(_p / 100)
+            _clines.append(f"| {_rank_c} | {_md_text_cell(_g)} | Rs. {_p / 100:,.2f} | {_p / _ctot_c * 100:.2f}% | {_cump_c:.2f}% |")
+            if _cross_c is None and _cump_c >= _cthr:
+                _cross_c = (_rank_c, _g, _cump_c)
+                break
+        if _cross_c:
+            _clines.append(
+                f"- Threshold crossed at Rank {_cross_c[0]}: {_md_text_cell(_cross_c[1])} "
+                f"(cumulative {_cross_c[2]:.2f}%). Categories needed: {_cross_c[0]} of {len(_agg_c)} "
+                f"({_cross_c[0] / len(_agg_c) * 100:.2f}% of all categories)."
+            )
+        _clines.append(f"_Scope: {_cscope} · grouping: Grpdesc · percentages from unrounded paise; amounts sum to Rs. {_ctot_c / 100:,.2f}._")
+        return _done("\n".join(_clines), _chart(_clabs, _cvals, f"Category Pareto — {_cscope}"))
+
+    # Pareto comparison across two months (same paise aggregation per
+    # month; each section crosses the threshold independently).
+    _pareto_cmp = bool(re.search(
+        r"pareto|80\s*/\s*20|cumulative\s+(sales|contribution|revenue)|contributing\s+80|contribute\s+80",
+        low,
+    )) and "compare" in low and len(months) >= 2
+    if _pareto_cmp and "Pdesc" in cols:
+        _thr_m2 = re.search(r"(\d+(?:\.\d+)?)\s*%", low)
+        _thr2 = float(_thr_m2.group(1)) if _thr_m2 else 80.0
+        _thr2_lab = str(int(_thr2)) if float(_thr2).is_integer() else str(_thr2)
+        _code_sel2 = "MIN(Pshortname) AS code, " if "Pshortname" in cols else "'—' AS code, "
+        _gcols2 = "Pshortname, Pdesc" if "Pshortname" in cols else "Pdesc"
+        _segs = []
+        for _canon in months[:2]:
+            _yr2 = moyr(_canon)
+            _plab2 = _lab(_canon, _yr2)
+            _pres2 = tools.run_sql(
+                f"SELECT {_code_sel2}Pdesc AS prod, "
+                "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise "
+                f"FROM data WHERE {_sr_month_where(_canon, _yr2, group)} "
+                f"GROUP BY {_gcols2} ORDER BY value_paise DESC"
+            )
+            _prows2 = (_pres2.data or []) if getattr(_pres2, "success", False) else []
+            _ptot2 = sum(int(r.get("value_paise") or 0) for r in _prows2)
+            if not _prows2 or not _ptot2:
+                _segs.append(f"**Pareto — {_plab2}:**\n\nNo product sales records found for {_plab2}.")
+                continue
+            _slines = [
+                f"**Pareto — {_plab2} (products contributing {_thr2_lab}% of revenue):**", "",
+                "| Rank | Product Code | Product Name | Sales Amount (Rs.) | Individual Contribution (%) | Cumulative Contribution (%) |",
+                "| ---: | --- | --- | ---: | ---: | ---: |",
+            ]
+            _cum2 = 0
+            _cross2 = None
+            for _rank2, _prow2 in enumerate(_prows2, 1):
+                _paise2 = int(_prow2.get("value_paise") or 0)
+                _cum2 += _paise2
+                _cump2 = _cum2 / _ptot2 * 100
+                _slines.append(
+                    f"| {_rank2} | {_md_text_cell(_prow2.get('code') or '—')} | {_md_text_cell(_prow2.get('prod') or '')} | "
+                    f"{_paise2 / 100:,.2f} | {_paise2 / _ptot2 * 100:.2f}% | {_cump2:.2f}% |"
+                )
+                if _cross2 is None and _cump2 >= _thr2:
+                    _cross2 = (_rank2, str(_prow2.get("prod") or ""), _cump2)
+                    break
+            if _cross2:
+                _slines.append(
+                    f"- Threshold crossed at Rank {_cross2[0]}: {_md_text_cell(_cross2[1])} "
+                    f"(cumulative {_cross2[2]:.2f}%). Products needed: {_cross2[0]} of {len(_prows2)}."
+                )
+            _segs.append("\n".join(_slines))
+        if _segs:
+            return _done("\n\n".join(_segs))
+
+    # Pareto product analysis (80/20): products ranked by sales value with
+    # individual + cumulative contribution until the threshold (default
+    # 80%) is first reached/exceeded. Grouped by the actual product
+    # identifier (Pshortname + Pdesc) — never by category.
+    _pareto_intent = bool(re.search(
+        r"pareto|80\s*/\s*20|cumulative\s+(sales|contribution|revenue)|revenue concentration"
+        r"|contribut\w*\s+80|80\s*%\s+of|top products contributing|contributing\s+80",
+        low,
+    ))
+    if _pareto_intent:
+        if "Pdesc" not in cols:
+            return _done(
+                "This API does not expose product-level data (no product description/code field), "
+                "so a product-wise Pareto analysis cannot be calculated from the available response."
+            )
+        _thr_m = re.search(r"(\d+(?:\.\d+)?)\s*%", low)
+        _thr = float(_thr_m.group(1)) if _thr_m else 80.0
+        _thr_lab = str(int(_thr)) if float(_thr).is_integer() else str(_thr)
+        if months:
+            _pcanon = months[0]
+            _pyr = moyr(_pcanon)
+            _pwhere = _sr_month_where(_pcanon, _pyr, group)
+            _plab = _lab(_pcanon, _pyr)
+        elif _pair:
+            _pcanon = _pair[0]
+            _pyr = moyr(_pcanon)
+            _pwhere = _sr_month_where(_pcanon, _pyr, group)
+            _plab = _lab(_pcanon, _pyr)
+        else:
+            _pwhere = f"Grpdesc = '{esc(group)}'" if group else "1=1"
+            _plab = "all months in data"
+        _code_sel = "Pshortname AS code, " if "Pshortname" in cols else "'—' AS code, "
+        _group_cols = "Pshortname, Pdesc" if "Pshortname" in cols else "Pdesc"
+        _pres = tools.run_sql(
+            f"SELECT {_code_sel}Pdesc AS prod, "
+            "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise, "
+            f"COUNT(*) AS rows_count FROM data WHERE {_pwhere} "
+            f"GROUP BY {_group_cols} ORDER BY value_paise DESC"
+        )
+        _prows = (_pres.data or []) if getattr(_pres, "success", False) else []
+        _ptotal = sum(int(r.get("value_paise") or 0) for r in _prows)
+        if not _prows or not _ptotal:
+            return _done(f"No product sales records found for {_plab} in this dataset.")
+        _lines = [
+            f"**Pareto analysis — products contributing {_thr_lab}% of sales revenue ({_plab}):**", "",
+            "| Rank | Product Code | Product Name | Sales Amount (Rs.) | Individual Contribution (%) | Cumulative Contribution (%) |",
+            "| ---: | --- | --- | ---: | ---: | ---: |",
+        ]
+        _labs, _vals = [], []
+        _cum = 0
+        _cross_rank = None
+        _cross_name = ""
+        _cross_cum_pct = 0.0
+        for _rank, _r in enumerate(_prows, 1):
+            _paise = int(_r.get("value_paise") or 0)
+            _cum += _paise
+            _ind = _paise / _ptotal * 100
+            _cump = _cum / _ptotal * 100
+            _labs.append(str(_r.get("prod") or "")); _vals.append(_paise / 100)
+            _lines.append(
+                f"| {_rank} | {_md_text_cell(_r.get('code') or '—')} | {_md_text_cell(_r.get('prod') or '')} | "
+                f"{_paise / 100:,.2f} | {_ind:.2f}% | {_cump:.2f}% |"
+            )
+            if _cross_rank is None and _cump >= _thr:
+                _cross_rank = _rank
+                _cross_name = str(_r.get("prod") or "")
+                _cross_cum_pct = _cump
+                break
+        _nprod = len(_prows)
+        _lines += [
+            "",
+            f"- Total monthly sales: Rs. {_ptotal / 100:,.2f} ({_plab}).",
+            f"- Products needed to reach {_thr_lab}%: {_cross_rank} of {_nprod} "
+            f"({_cross_rank / _nprod * 100:.2f}% of all products).",
+            f"- Threshold crossed at Rank {_cross_rank}: {_md_text_cell(_cross_name)} "
+            f"(cumulative {_cross_cum_pct:.2f}%).",
+            f"_Filters: {_plab} · Group: {group or 'all'} · grouping: product (Pdesc) · "
+            "percentages computed from unrounded paise; product amounts sum to the monthly total._",
+        ]
+        _pcharts = []
+        if not table_only(full_messages) and chart_allowed(full_messages):
+            _pcharts = [{
+                "type": "bar",
+                "title": f"Pareto — Top Products ({_plab})",
+                "labels": _labs,
+                "series": [{"name": "Sales Amount (Rs.)", "data": [_r2(v) for v in _vals]}],
+            }]
+        return _done("\n".join(_lines), _pcharts)
+
+    # Why-decrease explanation: total change + biggest contributing
+    # decliners and offsets, from the same category paise as the rankings.
+    _wpair = list(_pair)
+    if len(_wpair) < 2 and re.search(r"\bwhy\b", low):
+        _qr_w = tools.run_sql(
+            "SELECT DISTINCT Month_Name, substr(Vmiti, 7, 4) AS yr FROM data WHERE Vmiti IS NOT NULL AND Vmiti != ''"
+        )
+        _combos_w = []
+        if getattr(_qr_w, "success", False):
+            _seen_w = set()
+            for _r in _qr_w.data or []:
+                _canon_w = _BS_MONTHS.get(str(_r.get("Month_Name") or "").lower(),
+                                          (0, str(_r.get("Month_Name") or "")))[1]
+                _k = (_canon_w, str(_r.get("yr") or ""))
+                if _k[0] and _k not in _seen_w:
+                    _seen_w.add(_k); _combos_w.append(_k)
+            _combos_w.sort(key=lambda t: (t[1], _sr_month_index(t[0])))
+        _wpair = [c for c, _ in _combos_w[-2:]]
+    if re.search(r"\bwhy\b", low) and re.search(
+        r"\b(decreas\w*|declin\w*|drop\w*|fall\w*|reduc\w*)\b", low
+    ) and len(_wpair) >= 2 and "Grpdesc" in cols:
+        _wc1, _wc2 = _wpair[0], _wpair[1]
+        _wy1, _wy2 = moyr(_wc1), moyr(_wc2)
+        _wd1 = _sr_category_paise(tools, _wc1, _wy1)
+        _wd2 = _sr_category_paise(tools, _wc2, _wy2)
+        _wt1 = sum(_wd1.values()); _wt2 = sum(_wd2.values())
+        _wl1, _wl2 = _lab(_wc1, _wy1), _lab(_wc2, _wy2)
+        _wdecl = sorted(
+            ((g, _wd1.get(g, 0) - _wd2.get(g, 0)) for g in set(_wd1) | set(_wd2)
+             if _wd2.get(g, 0) < _wd1.get(g, 0)),
+            key=lambda t: -t[1],
+        )
+        _wincr = sorted(
+            ((g, _wd2.get(g, 0) - _wd1.get(g, 0)) for g in set(_wd1) | set(_wd2)
+             if _wd2.get(g, 0) > _wd1.get(g, 0)),
+            key=lambda t: -t[1],
+        )
+        _wnet = _wt1 - _wt2
+        if _wnet > 0:
+            _whead = (f"Total sales decreased by Rs. {_wnet / 100:,.2f} ({_sr_pct_label(_wt1, _wt2)}) — "
+                      f"{_wl1} Rs. {_wt1 / 100:,.2f} → {_wl2} Rs. {_wt2 / 100:,.2f}.")
+        elif _wnet < 0:
+            _whead = (f"Total sales actually increased by Rs. {-_wnet / 100:,.2f} ({_sr_pct_label(_wt1, _wt2)}) — "
+                      f"{_wl1} Rs. {_wt1 / 100:,.2f} → {_wl2} Rs. {_wt2 / 100:,.2f}; declines below were offset by increases.")
+        else:
+            _whead = f"Total sales were unchanged ({_wl1} Rs. {_wt1 / 100:,.2f} → {_wl2} Rs. {_wt2 / 100:,.2f})."
+        _wlines = [f"**Why did total sales change from {_wl1} to {_wl2}?**", "", _whead, "",
+                   "**Biggest contributors to the decrease:**"]
+        if _wdecl:
+            for _g, _absd in _wdecl[:5]:
+                _contrib = f"{_absd / _wnet * 100:.2f}% of net decline" if _wnet > 0 else "offset by increases"
+                _wlines.append(f"- {_md_text_cell(_g)}: -Rs. {_absd / 100:,.2f} ({_contrib}).")
+        else:
+            _wlines.append("- No category declined.")
+        if _wincr:
+            _g, _gain = _wincr[0]
+            _wlines.append(f"- Biggest offset (increase): {_md_text_cell(_g)} +Rs. {_gain / 100:,.2f}.")
+        _wlines.append(f"_Filters: {_wl1} → {_wl2} · grouping: Grpdesc · Group: {group or 'all'}._")
+        return _done("\n".join(_wlines))
+
+    # Analytical decline ranking: "which categories contributed most to
+    # the decline / top 5 declines ranked by absolute decrease". This is
+    # NOT the generic contribution report — it ranks only declining
+    # categories by absolute Rs. decrease and shows each one's share of
+    # the OVERALL NET decline (prev total - curr total), with gross
+    # decreases distinguished in the footer (increases offset declines,
+    # so net-denominator shares can exceed 100% in sum).
+    _decline_intent = bool(
+        re.search(r"\b(declin\w*|decrease|decreased|drop|fall\w*|loss|negative)\b", low)
+        and re.search(r"\b(top|rank\w*|highest|biggest|largest|most|contribut\w*)\b", low)
+        and not re.search(r"category-wise|group-wise|groupwise|category wise|group wise", low)
+        and "product" not in low
+        # "highest percentage decline" ranks by % (category % branch below),
+        # unless absolute decrease is explicitly requested.
+        and not (re.search(r"percentage\s+decline|percent\s+decline", low) and "absolute" not in low)
+    )
+    if _decline_intent and len(_pair) >= 2 and "Grpdesc" in cols:
+        _pc1, _pc2 = _pair[0], _pair[1]
+        _py1, _py2 = moyr(_pc1), moyr(_pc2)
+        _cd1 = _sr_category_paise(tools, _pc1, _py1)
+        _cd2 = _sr_category_paise(tools, _pc2, _py2)
+        _tot1 = sum(_cd1.values())
+        _tot2 = sum(_cd2.values())
+        _net_decline = _tot1 - _tot2
+        _decliners = []
+        for _g in set(_cd1) | set(_cd2):
+            _p1 = _cd1.get(_g, 0)
+            _p2 = _cd2.get(_g, 0)
+            if _p2 < _p1:
+                _decliners.append((_g, _p1, _p2, _p1 - _p2))
+        _decliners.sort(key=lambda t: -t[3])
+        _tm = re.search(r"\btop\s+(\d{1,3})\b", low)
+        _tw = re.search(r"\btop\s+(one|two|three|four|five|six|seven|eight|nine|ten)\b", low)
+        _nwords = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+                   "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+        _n = int(_tm.group(1)) if _tm else (_nwords[_tw.group(1)] if _tw else (5 if "top" in low else None))
+        _shown = _decliners[:_n] if _n else _decliners
+        _l1, _l2 = _lab(_pc1, _py1), _lab(_pc2, _py2)
+        if not _decliners:
+            return _done(
+                f"No categories declined from {_l1} to {_l2} "
+                f"(total Rs. {_tot1 / 100:,.2f} → Rs. {_tot2 / 100:,.2f})."
+            )
+        _gross = sum(t[3] for t in _decliners)
+        _lines = [
+            f"**Category sales decline ranking — {_l1} → {_l2} (by absolute decrease):**", "",
+            "| Rank | Category | Previous Month Sales (Rs.) | Current Month Sales (Rs.) | "
+            "Absolute Decrease (Rs.) | Percentage Decrease | Contribution to Overall Net Decline (%) |",
+            "| ---: | --- | ---: | ---: | ---: | ---: | ---: |",
+        ]
+        _labs, _vals = [], []
+        for _rank, (_g, _p1, _p2, _absdec) in enumerate(_shown, 1):
+            _pctdec = (_absdec / _p1 * 100) if _p1 else 0.0
+            _contrib = f"{_absdec / _net_decline * 100:.2f}%" if _net_decline > 0 else "—"
+            _labs.append(_g)
+            _vals.append(_absdec / 100)
+            _lines.append(
+                f"| {_rank} | {_md_text_cell(_g)} | {_p1 / 100:,.2f} | {_p2 / 100:,.2f} | "
+                f"{_absdec / 100:,.2f} | {_pctdec:.2f}% | {_contrib} |"
+            )
+        _bg, _bp1, _bp2, _babs = _shown[0]
+        _bcontrib = f"{_babs / _net_decline * 100:.2f}%" if _net_decline > 0 else "—"
+        _lines += [
+            "",
+            f"**Biggest contributor to the decline:** {_md_text_cell(_bg)} "
+            f"(Rs. {_babs / 100:,.2f} decrease, {_bcontrib} of the net decline).",
+        ]
+        if _net_decline > 0:
+            _lines.append(
+                f"_Overall net decline Rs. {_net_decline / 100:,.2f} ({_l1} Rs. {_tot1 / 100:,.2f} → "
+                f"{_l2} Rs. {_tot2 / 100:,.2f}); gross category decreases total Rs. {_gross / 100:,.2f} — "
+                "increasing categories offset part of the gross decline, so net-decline contributions can sum above 100%._"
+            )
+        else:
+            _lines.append(
+                f"_Overall change Rs. {(_tot2 - _tot1) / 100:,.2f} (no net decline; {_l2} total {_tot1 / 100:,.2f} → "
+                f"{_tot2 / 100:,.2f}); gross category decreases total Rs. {_gross / 100:,.2f}._"
+            )
+        _charts = []
+        if not table_only(full_messages) and chart_allowed(full_messages):
+            _charts = [{
+                "type": "bar",
+                "title": f"Category Declines — {_l1} → {_l2}",
+                "labels": _labs,
+                "series": [{"name": "Absolute Decrease (Rs.)", "data": [_r2(v) for v in _vals]}],
+            }]
+        return _done("\n".join(_lines), _charts)
+
+    # ---- product analytics cluster (drill-down / averages / thresholds /
+    # consistently-top / disappeared-from-top) — all before generic ranking ----
+    _cm = months or _sr_context_months(full_messages, 1)
+
+    def _rank_table_lines(_title, _rows, _total_paise, _cols="std"):
+        _out = [f"**{_title}:**", ""]
+        if _cols == "avg_unit":
+            _out += ["| Rank | Product Code | Product Name | Quantity Sold | Sales Amount (NPR) | Average Sales Value per Unit (Rs.) | Contribution (%) |",
+                     "| ---: | --- | --- | ---: | ---: | ---: | ---: |"]
+            for _i, (_nm, _s) in enumerate(_rows, 1):
+                _avg = (_s["value"] / _s["qty"]) if _s["qty"] else 0.0
+                _contrib = (_s["value"] / (_total_paise / 100) * 100) if _total_paise else 0.0
+                _out.append(f"| {_i} | {_md_text_cell(_s.get('code') or '—')} | {_md_text_cell(_nm)} | "
+                            f"{_sr_fmt_qty(_s['qty'])} | Rs. {_s['value']:,.2f} | Rs. {_avg:,.2f} | {_sr_pct_fmt(_contrib)} |")
+        else:
+            _out += ["| Rank | Product Code | Product Name | Quantity Sold | Sales Amount (NPR) | Contribution (%) |",
+                     "| ---: | --- | --- | ---: | ---: | ---: |"]
+            for _i, (_nm, _s) in enumerate(_rows, 1):
+                _contrib = (_s["value"] / (_total_paise / 100) * 100) if _total_paise else 0.0
+                _out.append(f"| {_i} | {_md_text_cell(_s.get('code') or '—')} | {_md_text_cell(_nm)} | "
+                            f"{_sr_fmt_qty(_s['qty'])} | Rs. {_s['value']:,.2f} | {_sr_pct_fmt(_contrib)} |")
+        return _out
+
+    def _top_n_parse(_default=10):
+        _m = re.search(r"\b(?:top|bottom|first)\s+(\d{1,3})\b", low) or re.search(r"\b(\d{1,3})\s+(?:products?|items?)\b", low)
+        _w = re.search(r"\b(?:top|bottom)\s+(one|two|three|four|five|six|seven|eight|nine|ten)\b", low)
+        _words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+                  "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+        return int(_m.group(1)) if _m else (_words[_w.group(1)] if _w else _default)
+
+    # Drill-down: individual products under a group.
+    if re.search(r"\bunder\b", low) and group and _cm and "Pdesc" in cols:
+        _dc, _dy = _cm[0], moyr(_cm[0])
+        _dd = _prod_sums(_dc, _dy, group)
+        _dtot = sum(int(round(s["value"] * 100)) for s in _dd.values())
+        _drows = sorted(_dd.items(), key=lambda kv: -kv[1]["value"])
+        _lines = _rank_table_lines(f"Products under {group} — {_lab(_dc, _dy)}", _drows, _dtot)
+        _lines.append(f"_Filters: Month_Name = {_dc}, Vmiti year {_dy or 'all'} · Group: {group}._")
+        return _done("\n".join(_lines), _chart([n for n, _ in _drows], [s["value"] for _, s in _drows],
+                                               f"Products under {group} — {_lab(_dc, _dy)}"))
+
+    # Highest average sales value per unit.
+    if "average" in low and ("per unit" in low or "per-unit" in low) and _cm and "Pdesc" in cols:
+        _ac, _ay = _cm[0], moyr(_cm[0])
+        _ad = _prod_sums(_ac, _ay, group)
+        _atot = sum(int(round(s["value"] * 100)) for s in _ad.values())
+        _arows = sorted(((n, s) for n, s in _ad.items() if s["qty"] > 0),
+                        key=lambda t: -(t[1]["value"] / t[1]["qty"]))[:_top_n_parse()]
+        _lines = _rank_table_lines(f"Top {_top_n_parse()} Products by Average Sales Value per Unit — {_lab(_ac, _ay)}",
+                                   _arows, _atot, _cols="avg_unit")
+        _lines.append(f"_Filters: Month_Name = {_ac}, Vmiti year {_ay or 'all'} · Group: {group or 'all'} · avg = sales / quantity._")
+        return _done("\n".join(_lines), _chart([n for n, _ in _arows],
+                                               [(_s["value"] / _s["qty"]) if _s["qty"] else 0 for _, _s in _arows],
+                                               "Average Sales Value per Unit"))
+
+    # Average sales per product: above / below average sections.
+    if "average" in low and "per product" in low and _cm and "Pdesc" in cols:
+        _ac, _ay = _cm[0], moyr(_cm[0])
+        _ad = _prod_sums(_ac, _ay, group)
+        _atot_p = sum(int(round(s["value"] * 100)) for s in _ad.values())
+        _avg_p = (_atot_p / len(_ad)) if _ad else 0.0
+        _above = sorted(((n, s) for n, s in _ad.items() if int(round(s["value"] * 100)) > _avg_p),
+                        key=lambda t: -t[1]["value"])
+        _below = sorted(((n, s) for n, s in _ad.items() if int(round(s["value"] * 100)) < _avg_p),
+                        key=lambda t: -t[1]["value"])
+        _lines = [
+            f"**Average sales per product — {_lab(_ac, _ay)}: Rs. {_avg_p / 100:,.2f}** "
+            f"({len(_ad)} products, total Rs. {_atot_p / 100:,.2f})", "",
+        ]
+        _lines += _rank_table_lines(f"Above average ({len(_above)})", _above[:20], _atot_p)
+        if len(_above) > 20:
+            _lines.append(f"_…and {len(_above) - 20} more above-average products._")
+        _lines.append("")
+        _lines += _rank_table_lines(f"Below average ({len(_below)})", _below[:20], _atot_p)
+        if len(_below) > 20:
+            _lines.append(f"_…and {len(_below) - 20} more below-average products._")
+        _lines.append(f"_Filters: Month_Name = {_ac}, Vmiti year {_ay or 'all'} · Group: {group or 'all'}._")
+        return _done("\n".join(_lines))
+
+    # Highest revenue but low quantity (quantity at/below month median).
+    if "product" in low and re.search(r"\blow\b[^.]{0,25}\bquantity\b|\bquantity\b[^.]{0,25}\blow\b", low) \
+            and re.search(r"\b(highest|top|most|generated|revenue)\b", low) and _cm and "Pdesc" in cols:
+        _hc, _hy = _cm[0], moyr(_cm[0])
+        _hd = _prod_sums(_hc, _hy, group)
+        _hpos = {n: s for n, s in _hd.items() if s["value"] > 0}
+        _qtys = sorted(s["qty"] for s in _hpos.values())
+        _med = (_qtys[len(_qtys) // 2] if len(_qtys) % 2 else (_qtys[len(_qtys) // 2 - 1] + _qtys[len(_qtys) // 2]) / 2) if _qtys else 0.0
+        _htot = sum(int(round(s["value"] * 100)) for s in _hd.values())
+        _hrows = sorted(((n, s) for n, s in _hpos.items() if s["qty"] <= _med),
+                        key=lambda t: -t[1]["value"])[:10]
+        _lines = _rank_table_lines(
+            f"Highest-Revenue, Low-Quantity Products — {_lab(_hc, _hy)} (quantity at/below median {_med:g})",
+            _hrows, _htot)
+        _lines.append(f"_Median quantity this month: {_med:g} · Group: {group or 'all'}._")
+        return _done("\n".join(_lines))
+
+    # High quantity but low revenue (mirror of high-revenue/low-quantity).
+    if "product" in low and re.search(r"\bhigh\b[^.]{0,25}\bquantity\b|\bquantity\b[^.]{0,25}\bhigh\b", low) \
+            and re.search(r"\blow\b[^.]{0,25}\b(revenue|sales|amount)\b|\b(revenue|sales)\b[^.]{0,25}\blow\b", low) \
+            and _cm and "Pdesc" in cols:
+        _hc2, _hy2 = _cm[0], moyr(_cm[0])
+        _hd2 = _prod_sums(_hc2, _hy2, group)
+        _hpos2 = {n: s for n, s in _hd2.items() if s["value"] > 0 and s["qty"] > 0}
+        _qtys2 = sorted(s["qty"] for s in _hpos2.values())
+        _vals2 = sorted(s["value"] for s in _hpos2.values())
+        def _median2(_xs):
+            if not _xs:
+                return 0.0
+            _m = len(_xs) // 2
+            return _xs[_m] if len(_xs) % 2 else (_xs[_m - 1] + _xs[_m]) / 2
+        _medq2, _medv2 = _median2(_qtys2), _median2(_vals2)
+        _htot2 = sum(int(round(s["value"] * 100)) for s in _hd2.values())
+        _hrows2 = sorted(((n, s) for n, s in _hpos2.items() if s["qty"] >= _medq2 and s["value"] <= _medv2),
+                         key=lambda t: -t[1]["qty"])[:10]
+        _hlines = _rank_table_lines(
+            f"High-Quantity, Low-Revenue Products — {_lab(_hc2, _hy2)} "
+            f"(quantity at/above median {_medq2:g}, revenue at/below median Rs. {_medv2:,.2f})",
+            _hrows2, _htot2)
+        _hlines.append(f"_Group: {group or 'all'}._")
+        return _done("\n".join(_hlines))
+
+    # High quantity but low revenue (mirror of high-revenue/low-quantity).
+    if "product" in low and re.search(r"\bhigh\b[^.]{0,25}\bquantity\b|\bquantity\b[^.]{0,25}\bhigh\b", low) \
+            and re.search(r"\blow\b[^.]{0,25}\b(revenue|sales|amount)\b|\b(revenue|sales)\b[^.]{0,25}\blow\b", low) \
+            and _cm and "Pdesc" in cols:
+        _hc3, _hy3 = _cm[0], moyr(_cm[0])
+        _hd3 = _prod_sums(_hc3, _hy3, group)
+        _hpos3 = {n: s for n, s in _hd3.items() if s["value"] > 0 and s["qty"] > 0}
+        def _med3(_xs):
+            if not _xs:
+                return 0.0
+            _xs = sorted(_xs); _m = len(_xs) // 2
+            return _xs[_m] if len(_xs) % 2 else (_xs[_m - 1] + _xs[_m]) / 2
+        _medq3 = _med3([s["qty"] for s in _hpos3.values()])
+        _medv3 = _med3([s["value"] for s in _hpos3.values()])
+        _htot3 = sum(int(round(s["value"] * 100)) for s in _hd3.values())
+        _hrows3 = sorted(((n, s) for n, s in _hpos3.items() if s["qty"] >= _medq3 and s["value"] <= _medv3),
+                         key=lambda t: -t[1]["qty"])[:10]
+        _hlines3 = _rank_table_lines(
+            f"High-Quantity, Low-Revenue Products — {_lab(_hc3, _hy3)} "
+            f"(quantity at/above median {_medq3:g}, revenue at/below median Rs. {_medv3:,.2f})",
+            _hrows3, _htot3)
+        _hlines3.append(f"_Group: {group or 'all'}._")
+        return _done("\n".join(_hlines3))
+
+    # Revenue above a stated threshold (e.g. "greater than Rs. 5 lakh").
+    _amt_m = re.search(
+        r"(?:greater than|more than|above|over|at least)\s*(?:rs\.?\s*)?([\d,]+(?:\.\d+)?)(?![\d,])\s*(lakh|lac|k)?(?!\s*%)",
+        low,
+    )
+    if _amt_m and "product" in low and _cm and "Pdesc" in cols:
+        _thr_amt = float(_amt_m.group(1).replace(",", "")) * (
+            100000 if _amt_m.group(2) in ("lakh", "lac") else 1000 if _amt_m.group(2) == "k" else 1
+        )
+        _tc, _ty = _cm[0], moyr(_cm[0])
+        _td = _prod_sums(_tc, _ty, group)
+        _ttot = sum(int(round(s["value"] * 100)) for s in _td.values())
+        _trows = sorted(((n, s) for n, s in _td.items() if s["value"] > _thr_amt),
+                        key=lambda t: -t[1]["value"])
+        _lines = _rank_table_lines(
+            f"Products with Sales Revenue Above Rs. {_thr_amt:,.2f} — {_lab(_tc, _ty)} ({len(_trows)} products)",
+            _trows, _ttot)
+        _lines.append(f"_Filters: Month_Name = {_tc}, Vmiti year {_ty or 'all'} · Group: {group or 'all'}._")
+        return _done("\n".join(_lines), _chart([n for n, _ in _trows], [s["value"] for _, s in _trows],
+                                               f"Products Above Rs. {_thr_amt:,.0f} — {_lab(_tc, _ty)}"))
+
+    # Products below a contribution threshold (e.g. "less than 1%").
+    _pct_m = re.search(r"\b(less than|below|under)\s*(\d+(?:\.\d+)?)\s*%", low)
+    if _pct_m and ("product" in low or "contribut" in low) and _cm and "Pdesc" in cols:
+        _bc, _by = _cm[0], moyr(_cm[0])
+        _bd = _prod_sums(_bc, _by, group)
+        _btot = sum(int(round(s["value"] * 100)) for s in _bd.values())
+        _thr_pct = float(_pct_m.group(2))
+        _brows = sorted(
+            ((n, s) for n, s in _bd.items()
+             if s["value"] > 0 and _btot and (s["value"] / (_btot / 100) * 100) < _thr_pct),
+            key=lambda t: -t[1]["value"],
+        )
+        _lines = _rank_table_lines(
+            f"Products Contributing Less Than {_thr_pct:g}% — {_lab(_bc, _by)} ({len(_brows)} products)",
+            _brows[:50], _btot)
+        if len(_brows) > 50:
+            _lines.append(f"_…and {len(_brows) - 50} more products below {_thr_pct:g}%._")
+        _lines.append(f"_Filters: Month_Name = {_bc}, Vmiti year {_by or 'all'} · Group: {group or 'all'} · "
+                      f"monthly total Rs. {_btot / 100:,.2f}._")
+        return _done("\n".join(_lines))
+
+    # Products consistently in the top 10 across all available months.
+    if "consistently" in low and ("top" in low or "high" in low) and "product" in low and "Pdesc" in cols:
+        _qr = tools.run_sql(
+            "SELECT DISTINCT Month_Name, substr(Vmiti, 7, 4) AS yr FROM data WHERE Vmiti IS NOT NULL AND Vmiti != ''"
+        )
+        _combos_c = []
+        if getattr(_qr, "success", False):
+            _seen_c = set()
+            for _r in _qr.data or []:
+                _canon_c = _BS_MONTHS.get(str(_r.get("Month_Name") or "").lower(), (0, str(_r.get("Month_Name") or "")))[1]
+                _k = (_canon_c, str(_r.get("yr") or ""))
+                if _k[0] and _k not in _seen_c:
+                    _seen_c.add(_k); _combos_c.append(_k)
+            _combos_c.sort(key=lambda t: (t[1], _sr_month_index(t[0])))
+        _inter: Optional[set] = None
+        _code_map: dict[str, str] = {}
+        for _canon_c, _yr_c in _combos_c:
+            _d_c = _prod_sums(_canon_c, _yr_c, group)
+            for _pn, _s in _d_c.items():
+                _code_map.setdefault(_pn, _s.get("code") or "—")
+            _topset = {n for n, _ in sorted(((n, s) for n, s in _d_c.items() if s["value"] > 0),
+                                             key=lambda t: -t[1]["value"])[:10]}
+            _inter = _topset if _inter is None else (_inter & _topset)
+        _inter = _inter or set()
+        _tres = tools.run_sql(
+            "SELECT Pdesc, COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise "
+            f"FROM data {'WHERE Grpdesc = ' + chr(39) + esc(group) + chr(39) if group else ''} GROUP BY Pdesc"
+        )
+        _tot_map = {}
+        if getattr(_tres, "success", False):
+            for _r in _tres.data or []:
+                _tot_map[str(_r.get("Pdesc") or "")] = int(_r.get("value_paise") or 0)
+        _lines = [
+            f"**Products consistently in the Top 10 across all months ({len(_combos_c)} months): {len(_inter)}**", "",
+            "| Product Code | Product Name | Total Sales — All Data (Rs.) |",
+            "| --- | --- | ---: |",
+        ]
+        for _pn in sorted(_inter, key=lambda p: -_tot_map.get(p, 0)):
+            _lines.append(f"| {_md_text_cell(_code_map.get(_pn, '—'))} | {_md_text_cell(_pn)} | {_tot_map.get(_pn, 0) / 100:,.2f} |")
+        if not _inter:
+            _lines.append("_No product appears in the top 10 of every month._")
+        _lines.append(f"_Months considered: {'; '.join(_lab(c, y) for c, y in _combos_c)}._")
+        return _done("\n".join(_lines))
+
+    # Products that disappeared from the top 10 in the current month.
+    if re.search(r"disappeared|dropped out|left the top|no longer in (the )?top", low) and "top" in low and "product" in low:
+        _pair_d = months if len(months) >= 2 else _sr_context_months(full_messages, 2)
+        if len(_pair_d) >= 2:
+            _prev_c, _cur_c = _pair_d[0], _pair_d[-1]
+            _prev_y, _cur_y = moyr(_prev_c), moyr(_cur_c)
+            _pd = _prod_sums(_prev_c, _prev_y, group)
+            _cd = _prod_sums(_cur_c, _cur_y, group)
+            _ptop = {n for n, _ in sorted(((n, s) for n, s in _pd.items() if s["value"] > 0),
+                                          key=lambda t: -t[1]["value"])[:10]}
+            _ctop = {n for n, _ in sorted(((n, s) for n, s in _cd.items() if s["value"] > 0),
+                                          key=lambda t: -t[1]["value"])[:10]}
+            _gone = sorted(((n, _pd[n]) for n in _ptop - _ctop), key=lambda t: -t[1]["value"])
+            _ptot = sum(int(round(s["value"] * 100)) for s in _pd.values())
+            _lines = _rank_table_lines(
+                f"Products that disappeared from the Top 10 in {_lab(_cur_c, _cur_y)} (vs {_lab(_prev_c, _prev_y)})",
+                _gone, _ptot)
+            _lines.append(f"_Previous-month figures shown; monthly total ({_lab(_prev_c, _prev_y)}) Rs. {_ptot / 100:,.2f}._")
+            return _done("\n".join(_lines))
+
+    # Single-product summary (name or code matched; month(s) optional):
+    # per-month sales rows for that one product, or its named-month totals.
+    _single_prod = _sr_product_match(tools, latest) if "Pdesc" in cols else None
+    if _single_prod and not re.search(r"\b(top|bottom|highest|lowest|rank)\b", low) \
+            and "compare" not in low and "pareto" not in low:
+        if months:
+            _sc, _sy = months[0], moyr(months[0])
+            _sd = _prod_sums(_sc, _sy, group, product=_single_prod).get(_single_prod, {})
+            _stot = _sr_summary(tools, _sr_month_where(_sc, _sy, group))
+            _sval = _sd.get("value", 0.0)
+            _scontrib = (_sval / _stot["value"] * 100) if _stot["value"] else 0.0
+            _slines = [
+                f"**Sales of {_md_text_cell(_single_prod)} — {_lab(_sc, _sy)}:**", "",
+                f"Rs. {_sval:,.2f} — Sales amount",
+                f"{_sr_fmt_qty(_sd.get('qty', 0.0))} — Quantity sold",
+                f"{_sd.get('rows', 0):,} — Records",
+                f"{_sr_pct_fmt(_scontrib)} — Contribution to {_lab(_sc, _sy)} total (Rs. {_stot['value']:,.2f})",
+                f"_Filters: Month_Name = {_sc}, Vmiti year {_sy or 'all'} · Group: {group or 'all'}._",
+            ]
+            return _done("\n".join(_slines))
+        _sqr = tools.run_sql(
+            "SELECT DISTINCT Month_Name, substr(Vmiti, 7, 4) AS yr FROM data "
+            "WHERE Vmiti IS NOT NULL AND Vmiti != ''"
+        )
+        _scombos = []
+        if getattr(_sqr, "success", False):
+            _sseen = set()
+            for _r in _sqr.data or []:
+                _canon_s = _BS_MONTHS.get(str(_r.get("Month_Name") or "").lower(),
+                                          (0, str(_r.get("Month_Name") or "")))[1]
+                _k = (_canon_s, str(_r.get("yr") or ""))
+                if _k[0] and _k not in _sseen:
+                    _sseen.add(_k); _scombos.append(_k)
+            _scombos.sort(key=lambda t: (t[1], _sr_month_index(t[0])))
+        _slines = [f"**Sales of {_md_text_cell(_single_prod)} (all months in data):**", "",
+                   "| Month | Quantity | Sales Value (Rs.) | Records |",
+                   "| --- | ---: | ---: | ---: |"]
+        _st_qty = 0.0; _st_val = 0.0; _st_rows = 0
+        _slabs_s, _svals_s = [], []
+        for _canon_s, _yr_s in _scombos:
+            _sd = _prod_sums(_canon_s, _yr_s, group, product=_single_prod).get(_single_prod)
+            if not _sd:
+                continue
+            _st_qty += _sd["qty"]; _st_val = _r2(_st_val + _sd["value"]); _st_rows += _sd["rows"]
+            _slabs_s.append(_lab(_canon_s, _yr_s)); _svals_s.append(_sd["value"])
+            _slines.append(
+                f"| {_md_text_cell(_lab(_canon_s, _yr_s))} | {_sr_fmt_qty(_sd['qty'])} | "
+                f"Rs. {_sd['value']:,.2f} | {_sd['rows']:,} |"
+            )
+        _slines.append(f"| **Total** | **{_sr_fmt_qty(_st_qty)}** | **Rs. {_st_val:,.2f}** | **{_st_rows:,}** |")
+        _slines.append(f"_Group: {group or 'all'} · product matched by name/code from the message._")
+        return _done("\n".join(_slines), _chart(_slabs_s, _svals_s, f"Sales of {_single_prod}", ))
+
+    # Top X% of products by revenue (count = ceil(X% of selling products)).
+    _top_pct_m = re.search(r"\btop\s+(\d+(?:\.\d+)?)\s*%", low)
+    if _top_pct_m and "product" in low and "Pdesc" in cols:
+        _tpm = months or _sr_context_months(full_messages, 1)
+        if _tpm:
+            _tpc, _tpy = _tpm[0], moyr(_tpm[0])
+            _tpd = _prod_sums(_tpc, _tpy, group)
+            _tptot = sum(int(round(s["value"] * 100)) for s in _tpd.values())
+            _tpool = sorted(((n, s) for n, s in _tpd.items() if s["value"] > 0),
+                            key=lambda t: -t[1]["value"])
+            import math as _math
+            _tn = max(1, _math.ceil(float(_top_pct_m.group(1)) / 100 * len(_tpool))) if _tpool else 0
+            _tlines = _rank_table_lines(
+                f"Top {_top_pct_m.group(1)}% Products by Revenue — {_lab(_tpc, _tpy)} ({_tn} of {len(_tpool)} products)",
+                _tpool[:_tn], _tptot)
+            _tlines.append(f"_Top {_top_pct_m.group(1)}% = {_tn} of {len(_tpool)} products with positive sales._")
+            return _done("\n".join(_tlines), _chart([n for n, _ in _tpool[:_tn]],
+                                                    [s["value"] for _, s in _tpool[:_tn]],
+                                                    f"Top {_top_pct_m.group(1)}% Products — {_lab(_tpc, _tpy)}"))
+
+    # Top X% of products by revenue (count = ceil(X% of selling products)).
+    _top_pct_m = re.search(r"\btop\s+(\d+(?:\.\d+)?)\s*%", low)
+    if _top_pct_m and "product" in low and "Pdesc" in cols:
+        _tpm = months or _sr_context_months(full_messages, 1)
+        if _tpm:
+            _tpc, _tpy = _tpm[0], moyr(_tpm[0])
+            _tpd = _prod_sums(_tpc, _tpy, group)
+            _tptot = sum(int(round(s["value"] * 100)) for s in _tpd.values())
+            _tpool = sorted(((n, s) for n, s in _tpd.items() if s["value"] > 0),
+                            key=lambda t: -t[1]["value"])
+            import math as _math
+            _tn = max(1, _math.ceil(float(_top_pct_m.group(1)) / 100 * len(_tpool))) if _tpool else 0
+            _tlines = _rank_table_lines(
+                f"Top {_top_pct_m.group(1)}% Products by Revenue — {_lab(_tpc, _tpy)} ({_tn} of {len(_tpool)} products)",
+                _tpool[:_tn], _tptot)
+            _tlines.append(f"_Top {_top_pct_m.group(1)}% = {_tn} of {len(_tpool)} products with positive sales._")
+            return _done("\n".join(_tlines), _chart([n for n, _ in _tpool[:_tn]],
+                                                    [s["value"] for _, s in _tpool[:_tn]],
+                                                    f"Top {_top_pct_m.group(1)}% Products — {_lab(_tpc, _tpy)}"))
+
+    # Nested category-wise product ranking: "top 10 products by sales
+    # revenue for each category in Shrawan 2082" ranks products WITHIN
+    # each category and restarts the rank per category — it must never
+    # collapse to the overall Top/Bottom N below. Category column: a
+    # populated Catagory when the source provides one (distinct values in
+    # the filtered scope), otherwise Grpdesc (the sales-register product
+    # category, as in every other category report here). Products are
+    # grouped by unique product code (Pshortname) within the category.
+    _nc_each_cat = bool(
+        re.search(r"\b(?:each|every|per)\s+(?:product\s+)?(?:categor\w*|group)\b", low)
+        or re.search(r"\b(?:categor\w*|group)[-\s]?wise\b", low)
+        or re.search(r"\b(?:categor\w*|group)\s*(?:'s|’s)?\s+(?:top|bottom|highest|lowest)\b", low)
+    )
+    _nc_product_ctx = bool(re.search(r"\b(products?|items?)\b", low))
+    if not _nc_product_ctx:
+        # Elliptical follow-up ("top 10 for each category in Bhadra?"):
+        # the product entity carries over from the previous user ask.
+        _nc_prev_users = [m.get("content", "") for m in (full_messages or [])
+                          if isinstance(m, dict) and m.get("role") == "user"
+                          and isinstance(m.get("content"), str)]
+        _nc_product_ctx = any(
+            re.search(r"\b(products?|items?)\b", str(u).lower())
+            for u in _nc_prev_users[:-1]
+        )
+    _nested_cat_rank = bool(
+        _nc_each_cat
+        and _nc_product_ctx
+        and re.search(r"\b(top|bottom|highest|lowest|least|most|best|worst)\b", low)
+        and "pareto" not in low
+    )
+    if _nested_cat_rank:
+        if "Pdesc" not in cols:
+            return _done(
+                "This API does not expose product-level data (no product description/code field), "
+                "so a category-wise product ranking cannot be calculated from the available response."
+            )
+        _nc_months = months or _sr_context_months(full_messages, 1)
+        if _nc_months:
+            _nc_canon, _nc_yr = _nc_months[0], moyr(_nc_months[0])
+            # "Each/every category" means ALL categories: no single-group filter.
+            _nc_where = _sr_month_where(_nc_canon, _nc_yr, None)
+            _nc_lab = _lab(_nc_canon, _nc_yr)
+            _nc_filter_lab = f"Month_Name = {_nc_canon}, Vmiti year {_nc_yr or 'all'}"
+        else:
+            _nc_canon = _nc_yr = None
+            _nc_where = "1=1"
+            _nc_lab = "all months in data"
+            _nc_filter_lab = "all months in data"
+
+        def _nc_distinct(_col):
+            _r = tools.run_sql(
+                f"SELECT DISTINCT {_col} AS v FROM data WHERE {_nc_where} "
+                f"AND {_col} IS NOT NULL AND TRIM(CAST({_col} AS TEXT)) <> ''"
+            )
+            if not getattr(_r, "success", False):
+                return []
+            return [str(x.get("v")) for x in (_r.data or []) if str(x.get("v") or "").strip()]
+
+        _nc_cat_actual = "Catagory" if "Catagory" in cols else ("Category" if "Category" in cols else None)
+        _nc_cat_vals = _nc_distinct(_nc_cat_actual) if _nc_cat_actual else []
+        _nc_grp_vals = _nc_distinct("Grpdesc") if "Grpdesc" in cols else []
+        if len(_nc_cat_vals) >= 2:
+            _nc_cat_col = _nc_cat_actual
+        elif _nc_cat_vals and not _nc_grp_vals:
+            _nc_cat_col = _nc_cat_actual
+        elif "Grpdesc" in cols:
+            _nc_cat_col = "Grpdesc"
+        elif _nc_cat_actual:
+            _nc_cat_col = _nc_cat_actual
+        else:
+            return _done(
+                "This sales-register dataset has no product category/group field (Grpdesc/Catagory), "
+                "so a category-wise product ranking cannot be calculated from it."
+            )
+
+        _nc_nm = re.search(r"\b(?:top|bottom|first)\s+(\d{1,3})\b", low) \
+            or re.search(r"\b(\d{1,3})\s+(?:products?|items?)\b", low)
+        _nc_nw = re.search(
+            r"\b(?:top|bottom)\s+(one|two|three|four|five|six|seven|eight|nine|ten)\b", low)
+        _nc_nwords = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+                      "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+        if _nc_nm:
+            _nc_n = int(_nc_nm.group(1))
+        elif _nc_nw:
+            _nc_n = _nc_nwords[_nc_nw.group(1)]
+        elif re.search(r"\b(highest|lowest|best|worst)\b", low):
+            _nc_n = 1  # "highest-revenue product in each category"
+        else:
+            _nc_n = 10
+        _nc_asc = bool(re.search(r"\b(bottom|lowest|least|worst)\b", low))
+        _nc_qty_metric = bool(re.search(
+            r"\b(lowest|highest|bottom|top|least|most)\b[^.]{0,25}\bquantity\b", low
+        ))
+        _nc_compare_tb = bool(
+            re.search(r"\bcompare\b", low) and re.search(r"\btop\b", low)
+            and re.search(r"\bbottom\b", low) and not _nc_qty_metric
+        )
+        _nc_code_sel = ("Pshortname AS code, MIN(Pdesc) AS prod, "
+                        if "Pshortname" in cols else "'—' AS code, Pdesc AS prod, ")
+        _nc_gcols = "Pshortname" if "Pshortname" in cols else "Pdesc"
+        _nc_qty_sel = "COALESCE(SUM(Qty),0) AS qty, " if "Qty" in cols else "0 AS qty, "
+        _nc_res = tools.run_sql(
+            f"SELECT COALESCE(NULLIF({_nc_cat_col}, ''), '(No category)') AS cat, {_nc_code_sel}{_nc_qty_sel}"
+            "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise "
+            f"FROM data WHERE {_nc_where} GROUP BY cat, {_nc_gcols}"
+        )
+        _nc_rows = (_nc_res.data or []) if getattr(_nc_res, "success", False) else []
+        if not _nc_rows:
+            return _done(f"There are no sales records for {_nc_lab} in this dataset.")
+        _nc_by_cat: dict[str, list[dict]] = {}
+        _nc_cat_paise: dict[str, int] = {}
+        for _r in _nc_rows:
+            _cat = str(_r.get("cat") or "(No category)")
+            _nc_by_cat.setdefault(_cat, []).append(_r)
+            _nc_cat_paise[_cat] = _nc_cat_paise.get(_cat, 0) + int(_r.get("value_paise") or 0)
+        _nc_total_paise = sum(_nc_cat_paise.values())
+        # Categories ordered by category total sales (desc); blank groups keep
+        # their explicit '(No category)' bucket so totals always reconcile.
+        _nc_cats = sorted(_nc_by_cat, key=lambda g: (-_nc_cat_paise.get(g, 0), g.lower()))
+
+        def _nc_sorted_pool(_cat, _asc):
+            if _nc_qty_metric:
+                _pool = [r for r in _nc_by_cat[_cat] if float(r.get("qty") or 0) > 0]
+                return sorted(
+                    _pool,
+                    key=lambda r: ((float(r.get("qty") or 0), int(r.get("value_paise") or 0))
+                                   if _asc else
+                                   (-float(r.get("qty") or 0), -int(r.get("value_paise") or 0)),
+                                   str(r.get("prod") or "").lower(), str(r.get("code") or "")),
+                )
+            _pool = [r for r in _nc_by_cat[_cat] if int(r.get("value_paise") or 0) > 0]
+            return sorted(
+                _pool,
+                key=lambda r: ((int(r.get("value_paise") or 0),)
+                               if _asc else (-int(r.get("value_paise") or 0),),
+                               str(r.get("prod") or "").lower(), str(r.get("code") or "")),
+            )
+
+        def _nc_title(_asc):
+            if _nc_qty_metric:
+                _kind = "Lowest Quantity Sold" if _asc else "Highest Quantity Sold"
+                return (f"{'Bottom' if _asc else 'Top'} {_nc_n} Products by {_kind} "
+                        f"for Each Category — {_nc_lab}:")
+            if _nc_n == 1 and not _asc:
+                return (f"Highest-Revenue Product in Each Category "
+                        f"(Top 1 per Category) — {_nc_lab}:")
+            if _nc_n == 1 and _asc:
+                return (f"Lowest-Revenue Product in Each Category "
+                        f"(Bottom 1 per Category) — {_nc_lab}:")
+            return (f"{'Bottom' if _asc else 'Top'} {_nc_n} Products by "
+                    f"Sales Revenue for Each Category — {_nc_lab}:")
+
+        def _nc_section(_asc):
+            _out = [f"**{_nc_title(_asc)}**", "",
+                    "| Category | Rank | Product Code | Product Name | Quantity Sold | "
+                    "Sales Amount (NPR) | Contribution to Category Sales (%) | "
+                    "Contribution to Overall Monthly Sales (%) |",
+                    "| --- | ---: | --- | --- | ---: | ---: | ---: | ---: |"]
+            _shown = []
+            for _cat in _nc_cats:
+                _cat_total = _nc_cat_paise.get(_cat, 0)
+                for _i, _r in enumerate(_nc_sorted_pool(_cat, _asc)[:_nc_n], 1):
+                    _paise = int(_r.get("value_paise") or 0)
+                    _cat_pct = (_paise / _cat_total * 100) if _cat_total else 0.0
+                    _ov_pct = (_paise / _nc_total_paise * 100) if _nc_total_paise else 0.0
+                    _shown.append((_cat, _r))
+                    _out.append(
+                        f"| {_md_text_cell(_cat)} | {_i} | {_md_text_cell(_r.get('code') or '—')} | "
+                        f"{_md_text_cell(_r.get('prod') or '')} | "
+                        f"{_sr_fmt_qty(float(_r.get('qty') or 0))} | Rs. {_paise / 100:,.2f} | "
+                        f"{_sr_pct_fmt(_cat_pct)} | {_sr_pct_fmt(_ov_pct)} |"
+                    )
+            return _out, _shown
+
+        _nc_dirs = [False, True] if _nc_compare_tb else [_nc_asc]
+        _nc_lines: list[str] = []
+        _nc_first_shown: list = []
+        for _idx, _asc in enumerate(_nc_dirs):
+            _sec, _shown = _nc_section(_asc)
+            if _idx == 0:
+                _nc_first_shown = _shown
+                _nc_lines += _sec
+            else:
+                _nc_lines += [""] + _sec
+        _nc_lines.append("")
+        _nc_lines.append("**Category totals:**")
+        _nc_lines.append("")
+        for _cat in _nc_cats:
+            _nc_lines.append(
+                f"- {_md_text_cell(_cat)}: Rs. {_nc_cat_paise[_cat] / 100:,.2f} total sales "
+                f"· {len(_nc_by_cat[_cat])} products"
+            )
+        _nc_lines.append(
+            f"_Filters: {_nc_filter_lab} · Category: {_nc_cat_col} · grouping: unique product code "
+            f"(Pshortname) within each category · rank restarts at 1 for every category · "
+            f"monthly total sales Rs. {_nc_total_paise / 100:,.2f}; category totals sum to "
+            f"Rs. {_nc_total_paise / 100:,.2f} (reconciled)._"
+        )
+        _nc_charts = []
+        if _affirmative_chart_request(latest) and not table_only(full_messages) \
+                and chart_allowed(full_messages) and _nc_first_shown:
+            _nc_charts = [{
+                "type": "bar",
+                "title": _nc_title(_nc_dirs[0]),
+                "labels": [f"{_c} — {r.get('prod') or ''}" for _c, r in _nc_first_shown],
+                "series": [{"name": "Sales Amount (Rs.)",
+                            "data": [_r2(int(r.get("value_paise") or 0) / 100)
+                                     for _c, r in _nc_first_shown]}],
+            }]
+        return _done("\n".join(_nc_lines), _nc_charts)
+
+    # Product ranking intent: top/bottom N products by revenue or quantity,
+    # zero-sales products, top-vs-bottom comparison. Grouped by product
+    # (Pshortname+Pdesc) — never by Grpdesc. Runs BEFORE the category
+    # contribution report so "bottom 10 products ... contribution %" is
+    # never misread as a category-wise report. Percentages use the same
+    # filtered monthly total as the numerator (unrounded paise).
+    _rank_qty_metric = bool(re.search(
+        r"\b(lowest|highest|bottom|top|least|most)\b[^.]{0,25}\bquantity\b", low
+    ))
+    _rank_dir_asc = bool(re.search(r"\b(bottom|lowest|least|worst)\b", low))
+    _zero_req = bool(re.search(
+        r"zero\s*[- ]?sales|no sales|without (any )?sales|never sold|not sold", low
+    )) and "product" in low
+    _compare_tb = bool(
+        re.search(r"\bcompare\b", low) and re.search(r"\btop\b", low) and re.search(r"\bbottom\b", low)
+    )
+    _rank_req = bool(re.search(r"\bproducts?\b", low)) and bool(
+        re.search(r"\b(top|bottom|highest|lowest|least|most|best|worst)\b", low)
+    ) and not _nested_cat_rank and not (
+        re.search(r"\b(percent|percentage|%)\b", low)
+        and re.search(r"\b(increase|decrease|change|growth|drop|fall|rise|declin\w*)\b", low)
+    )
+    if (_rank_req or _zero_req or _compare_tb) and "Pdesc" in cols:
+        _rm = months or _sr_context_months(full_messages, 1)
+        if _rm:
+            _rcanon = _rm[0]
+            _ryr = moyr(_rcanon)
+            _rlab = _lab(_rcanon, _ryr)
+            _rwhere = _sr_month_where(_rcanon, _ryr, group)
+            # Aggregate by unique product CODE first (name = MIN(Pdesc) for
+            # that code), so one code never splits or duplicates in rankings.
+            _code_sel = "Pshortname AS code, MIN(Pdesc) AS prod, " if "Pshortname" in cols else "'—' AS code, Pdesc AS prod, "
+            _gcols = "Pshortname" if "Pshortname" in cols else "Pdesc"
+            _rres = tools.run_sql(
+                f"SELECT {_code_sel}COALESCE(SUM(Qty),0) AS qty, "
+                "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise, "
+                f"COUNT(*) AS rows_count FROM data WHERE {_rwhere} GROUP BY {_gcols}"
+            )
+            _rrows = (_rres.data or []) if getattr(_rres, "success", False) else []
+            _rtotal = sum(int(r.get("value_paise") or 0) for r in _rrows)
+            _nm = re.search(r"\b(?:top|bottom|highest|lowest|first)\s+(\d{1,3})\b", low) \
+                or re.search(r"\b(\d{1,3})\s+(?:products?|items?)\b", low)
+            _nw = re.search(r"\b(?:top|bottom)\s+(one|two|three|four|five|six|seven|eight|nine|ten)\b", low)
+            _nwords = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+                       "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+            _rn = int(_nm.group(1)) if _nm else (_nwords[_nw.group(1)] if _nw else 10)
+
+            def _rank_row(_rank, _r):
+                _paise = int(_r.get("value_paise") or 0)
+                _contrib = (_paise / _rtotal * 100) if _rtotal else 0.0
+                return (
+                    f"| {_rank} | {_md_text_cell(_r.get('code') or '—')} | "
+                    f"{_md_text_cell(_r.get('prod') or '')} | {_sr_fmt_qty(float(_r.get('qty') or 0))} | "
+                    f"Rs. {_paise / 100:,.2f} | {_sr_pct_fmt(_contrib)} |"
+                )
+
+            _rank_head = ("| Rank | Product Code | Product Name | Quantity Sold | "
+                          "Sales Amount (NPR) | Contribution (%) |")
+
+            if _zero_req:
+                _sold = {str(r.get("prod") or ""): int(r.get("value_paise") or 0) for r in _rrows}
+                _all_sel = "Pshortname AS code, Pdesc AS prod" if "Pshortname" in cols else "'—' AS code, Pdesc AS prod"
+                _ares = tools.run_sql(f"SELECT DISTINCT {_all_sel} FROM data")
+                _all_prods = []
+                if getattr(_ares, "success", False):
+                    for _r in _ares.data or []:
+                        _pn = str(_r.get("prod") or "")
+                        if _pn and _sold.get(_pn, 0) <= 0:
+                            _all_prods.append((_pn, str(_r.get("code") or "—")))
+                _all_prods.sort(key=lambda t: t[0].lower())
+                _lines = [
+                    f"**Products with zero sales — {_rlab}:** {len(_all_prods)} product(s) "
+                    "with no sales amount in this month (kept separate from the positive-sales ranking).", "",
+                    "| Product Code | Product Name | Quantity Sold | Sales Amount (NPR) | Contribution (%) |",
+                    "| --- | --- | ---: | ---: | ---: |",
+                ]
+                for _pn, _code in _all_prods:
+                    _lines.append(f"| {_md_text_cell(_code)} | {_md_text_cell(_pn)} | 0 | Rs. 0.00 | {_sr_pct_fmt(0.0)} |")
+                _lines.append(
+                    f"_Filters: Month_Name = {_rcanon}, Vmiti year {_ryr or 'all'} · Group: {group or 'all'} · "
+                    f"monthly total Rs. {_rtotal / 100:,.2f}._"
+                )
+                return _done("\n".join(_lines))
+
+            _pool = [r for r in _rrows
+                     if (float(r.get("qty") or 0) > 0 if _rank_qty_metric else int(r.get("value_paise") or 0) > 0)]
+
+            def _ranked(_asc):
+                if _rank_qty_metric:
+                    return sorted(_pool, key=lambda r: (float(r.get("qty") or 0), int(r.get("value_paise") or 0)),
+                                  reverse=not _asc)
+                return sorted(_pool, key=lambda r: int(r.get("value_paise") or 0), reverse=not _asc)
+
+            def _section(_title, _rows):
+                _out = [f"**{_title}:**", "", _rank_head, "| ---: | --- | --- | ---: | ---: | ---: |"]
+                for _i, _r in enumerate(_rows, 1):
+                    _out.append(_rank_row(_i, _r))
+                return _out
+
+            _foot = (
+                f"_Filters: Month_Name = {_rcanon}, Vmiti year {_ryr or 'all'} · Group: {group or 'all'} · "
+                f"total monthly sales Rs. {_rtotal / 100:,.2f}; percentages use this same filtered total "
+                f"(product amounts sum to this total; {len(_rrows)} products with records in scope)._"
+            )
+            if _compare_tb:
+                _top_rows = _ranked(False)[:_rn]
+                _bot_rows = _ranked(True)[:_rn]
+                _tt_paise = sum(int(r.get("value_paise") or 0) for r in _top_rows)
+                _bt_paise = sum(int(r.get("value_paise") or 0) for r in _bot_rows)
+                _tt_qty = sum(float(r.get("qty") or 0) for r in _top_rows)
+                _bt_qty = sum(float(r.get("qty") or 0) for r in _bot_rows)
+                _fy_c = None
+                if _ryr and str(_ryr).isdigit():
+                    _fy_c = int(_ryr) - 1 if _sr_month_index(_rcanon) < 4 else int(_ryr)
+                _lines = [
+                    f"**Top {_rn} vs Bottom {_rn} Products by Sales Revenue — {_rlab}:**", "",
+                    f"- Top {_rn} total sales amount: Rs. {_tt_paise / 100:,.2f} "
+                    f"({_sr_pct_fmt(_tt_paise / _rtotal * 100 if _rtotal else 0.0)} of monthly total)",
+                    f"- Bottom {_rn} total sales amount: Rs. {_bt_paise / 100:,.2f} "
+                    f"({_sr_pct_fmt(_bt_paise / _rtotal * 100 if _rtotal else 0.0)} of monthly total)",
+                    f"- Top {_rn} total quantity: {_sr_fmt_qty(_tt_qty)}",
+                    f"- Bottom {_rn} total quantity: {_sr_fmt_qty(_bt_qty)}",
+                    f"- Month/FY: {_rlab}" + (f" (FY {_fy_c}-{_fy_c + 1})" if _fy_c else ""),
+                    "",
+                    "| Rank | Product Code | Product Name | Quantity Sold | Sales Amount (Rs.) | Contribution Percentage | Ranking Type |",
+                    "| ---: | --- | --- | ---: | ---: | ---: | --- |",
+                ]
+
+                def _cmp_row(_i, _r, _typ):
+                    _paise = int(_r.get("value_paise") or 0)
+                    _contrib = (_paise / _rtotal * 100) if _rtotal else 0.0
+                    return (
+                        f"| {_i} | {_md_text_cell(_r.get('code') or '—')} | "
+                        f"{_md_text_cell(_r.get('prod') or '')} | {_sr_fmt_qty(float(_r.get('qty') or 0))} | "
+                        f"Rs. {_paise / 100:,.2f} | {_sr_pct_fmt(_contrib)} | {_typ} |"
+                    )
+
+                for _i, _r in enumerate(_top_rows, 1):
+                    _lines.append(_cmp_row(_i, _r, f"Top {_rn}"))
+                for _i, _r in enumerate(_bot_rows, 1):
+                    _lines.append(_cmp_row(_i, _r, f"Bottom {_rn}"))
+                _lines.append(
+                    f"_Top {_rn} and Bottom {_rn} are separate subsets of the {len(_pool)} products "
+                    f"with positive sales in {_rlab} — not the full product list._"
+                )
+                _topset = {str(r.get("prod") or "") for r in _top_rows}
+                _botset = {str(r.get("prod") or "") for r in _bot_rows}
+                if _topset & _botset:
+                    _lines.append("_Note: fewer than 20 products have positive sales, so the top and bottom groups overlap._")
+                _lines.append(_foot)
+                return _done("\n".join(_lines))
+
+            _ranked_rows = _ranked(_rank_dir_asc)[:_rn]
+            if _rank_qty_metric:
+                _title = (f"{'Bottom' if _rank_dir_asc else 'Top'} {_rn} Products by "
+                          f"{'Lowest' if _rank_dir_asc else 'Highest'} Quantity Sold — {_rlab}")
+            else:
+                _title = f"{'Bottom' if _rank_dir_asc else 'Top'} {_rn} Products by Sales Revenue — {_rlab}"
+            _lines = _section(_title, _ranked_rows)
+            _lines.append(_foot)
+            _rcharts = []
+            if _affirmative_chart_request(latest) and not table_only(full_messages) \
+                    and chart_allowed(full_messages) and _ranked_rows:
+                _rcharts = [{
+                    "type": "bar",
+                    "title": _title,
+                    "labels": [str(r.get("prod") or "") for r in _ranked_rows],
+                    "series": [{"name": "Sales Amount (Rs.)",
+                                "data": [_r2(int(r.get("value_paise") or 0) / 100) for r in _ranked_rows]}],
+                }]
+            return _done("\n".join(_lines), _rcharts)
+
+    # Categories above a contribution threshold (e.g. ">10% of total sales").
+    _cat_thr_m = re.search(r"\b(?:more than|above|over|greater than|at least)\s*(\d+(?:\.\d+)?)\s*%", low)
+    if _cat_thr_m and "categor" in low and "Grpdesc" in cols:
+        _thr_pct_c = float(_cat_thr_m.group(1))
+        _tmonths = months or _sr_context_months(full_messages, 3)
+        if _tmonths:
+            _combos_t = [(c, moyr(c)) for c in _tmonths]
+        else:
+            _tqr = tools.run_sql(
+                "SELECT DISTINCT Month_Name, substr(Vmiti, 7, 4) AS yr FROM data WHERE Vmiti IS NOT NULL AND Vmiti != ''"
+            )
+            _combos_t = []
+            if getattr(_tqr, "success", False):
+                _tseen = set()
+                for _r in _tqr.data or []:
+                    _canon_t = _BS_MONTHS.get(str(_r.get("Month_Name") or "").lower(),
+                                              (0, str(_r.get("Month_Name") or "")))[1]
+                    _k = (_canon_t, str(_r.get("yr") or ""))
+                    if _k[0] and _k not in _tseen:
+                        _tseen.add(_k); _combos_t.append(_k)
+                _combos_t.sort(key=lambda t: (t[1], _sr_month_index(t[0])))
+        _tlines = [f"**Categories contributing more than {_thr_pct_c:g}% of total sales:**", ""]
+        _any_t = False
+        for _canon_t, _yr_t in _combos_t:
+            _td = _sr_category_paise(tools, _canon_t, _yr_t)
+            _ttot = sum(_td.values())
+            if not _ttot:
+                continue
+            _trows = sorted(
+                ((g, p) for g, p in _td.items() if p / _ttot * 100 > _thr_pct_c), key=lambda t: -t[1])
+            if not _trows:
+                continue
+            _any_t = True
+            _tlines.append(f"**{_lab(_canon_t, _yr_t)}** (total Rs. {_ttot / 100:,.2f})")
+            _tlines.append("| Category | Sales Value (Rs.) | Contribution |")
+            _tlines.append("| --- | ---: | ---: |")
+            for _g, _p in _trows:
+                _tlines.append(f"| {_md_text_cell(_g)} | {_p / 100:,.2f} | {_p / _ttot * 100:.2f}% |")
+            _tlines.append("")
+        if not _any_t:
+            return _done(f"No categories contributed more than {_thr_pct_c:g}% in the selected months.")
+        _tlines.append(f"_Threshold: >{_thr_pct_c:g}% of monthly total · grouping: Grpdesc._")
+        return _done("\n".join(_tlines))
+
+    # Top-5 categories compared across months (union of per-month top 5).
+    if "compare" in low and re.search(r"\btop\b", low) and "categor" in low \
+            and len(months) >= 2 and "Grpdesc" in cols:
+        _mlist = []
+        for _canon in months:
+            _yr = moyr(_canon)
+            _mlist.append((_canon, _yr, _sr_category_paise(tools, _canon, _yr)))
+        _union = []
+        for _canon, _yr, _d in _mlist:
+            for _g, _ in sorted(_d.items(), key=lambda kv: -kv[1])[:5]:
+                if _g not in _union:
+                    _union.append(_g)
+        _l_first = _lab(_mlist[0][0], _mlist[0][1])
+        _l_last = _lab(_mlist[-1][0], _mlist[-1][1])
+        _head8 = "| Category |" + "".join(f" {_lab(c, y)} (Rs.) |" for c, y, _ in _mlist) \
+            + f" Difference ({_l_last} vs {_l_first}) (Rs.) | Change % ({_l_last} vs {_l_first}) |"
+        _lines8 = [f"**Top categories comparison — {_l_first} → {_l_last}:**", "", _head8,
+                   "| --- |" + " ---: |" * (len(_mlist) + 2)]
+        _labs8, _vals8 = [], []
+        for _g in _union:
+            _cells8 = [f"{_d.get(_g, 0) / 100:,.2f}" for _, _, _d in _mlist]
+            _p1 = _mlist[0][2].get(_g, 0); _pn = _mlist[-1][2].get(_g, 0)
+            _labs8.append(_g); _vals8.append(_pn / 100)
+            _lines8.append(
+                f"| {_md_text_cell(_g)} | " + " | ".join(_cells8)
+                + f" | {(_pn - _p1) / 100:,.2f} | {_sr_pct_label(_p1, _pn)} |"
+            )
+        _lines8.append(f"_Union of each month's top 5 categories by Grpdesc sales · difference = {_l_last} − {_l_first}._")
+        return _done("\n".join(_lines8), _chart(_labs8, _vals8, f"Top Categories — {_l_last}"))
+
+    # Top-5 categories by contribution to total sales (explicit ask only —
+    # a separate report from the full contribution table).
+    if re.search(r"top\s+(five|5)\b", low) and "categor" in low \
+            and re.search(r"\b(contribution|share|total sales)\b", low) and "Grpdesc" in cols:
+        _tcombos87 = [(c, moyr(c)) for c in months] if months else []
+        if not _tcombos87:
+            _ctx87 = _sr_context_months(full_messages, 3)
+            _tcombos87 = [(c, moyr(c)) for c in _ctx87]
+        _agg87: dict[str, int] = {}
+        _scope87 = "all months in data"
+        if _tcombos87:
+            for _canon87, _yr87 in _tcombos87:
+                for _g, _p in _sr_category_paise(tools, _canon87, _yr87).items():
+                    _agg87[_g] = _agg87.get(_g, 0) + _p
+            _scope87 = ", ".join(_lab(c, y) for c, y in _tcombos87)
+        else:
+            _res87 = tools.run_sql(
+                "SELECT COALESCE(NULLIF(Grpdesc, ''), '(No category)') AS grp, "
+                "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise "
+                "FROM data GROUP BY grp"
+            )
+            if getattr(_res87, "success", False):
+                for _r in _res87.data or []:
+                    _agg87[str(_r.get("grp") or "(No category)")] = int(_r.get("value_paise") or 0)
+        _tot87 = sum(_agg87.values())
+        _top87 = sorted(_agg87.items(), key=lambda kv: -kv[1])[:5]
+        if _top87 and _tot87:
+            _comb87 = sum(p for _, p in _top87) / _tot87 * 100
+            _lines87 = [
+                f"**Top 5 categories by contribution to total sales ({_scope87}):**", "",
+                f"Combined share of top 5: {_comb87:.2f}% (Rs. {sum(p for _, p in _top87) / 100:,.2f} of Rs. {_tot87 / 100:,.2f}).", "",
+                "| Rank | Category | Sales Amount (Rs.) | Contribution (%) |",
+                "| ---: | --- | ---: | ---: |",
+            ]
+            _labs87, _vals87 = [], []
+            for _i, (_g, _p) in enumerate(_top87, 1):
+                _labs87.append(_g); _vals87.append(_p / 100)
+                _lines87.append(f"| {_i} | {_md_text_cell(_g)} | Rs. {_p / 100:,.2f} | {_p / _tot87 * 100:.2f}% |")
+            return _done("\n".join(_lines87), _chart(_labs87, _vals87, f"Top 5 Categories — {_scope87}"))
+
+    # This month vs previous month (latest two months present in data).
+    if "compare" in low and re.search(r"\b(this month|current month|previous month|last month)\b", low) \
+            and "Month_Name" in cols and not months:
+        _qr41 = tools.run_sql(
+            "SELECT DISTINCT Month_Name, substr(Vmiti, 7, 4) AS yr FROM data WHERE Vmiti IS NOT NULL AND Vmiti != ''"
+        )
+        _combos41 = []
+        if getattr(_qr41, "success", False):
+            _seen41 = set()
+            for _r in _qr41.data or []:
+                _canon41 = _BS_MONTHS.get(str(_r.get("Month_Name") or "").lower(),
+                                          (0, str(_r.get("Month_Name") or "")))[1]
+                _k = (_canon41, str(_r.get("yr") or ""))
+                if _k[0] and _k not in _seen41:
+                    _seen41.add(_k); _combos41.append(_k)
+            _combos41.sort(key=lambda t: (t[1], _sr_month_index(t[0])))
+        if len(_combos41) >= 2:
+            (_pc41, _py41), (_cc41, _cy41) = _combos41[-2], _combos41[-1]
+            _ps41 = _sr_summary(tools, _sr_month_where(_pc41, _py41, group))
+            _cs41 = _sr_summary(tools, _sr_month_where(_cc41, _cy41, group))
+            _pl41, _cl41 = _lab(_pc41, _py41), _lab(_cc41, _cy41)
+            _lines41 = [
+                f"**This month vs previous month — {_cl41} vs {_pl41}:**", "",
+                "| Month | Records | Quantity | Sales Value (Rs.) | Days |",
+                "| --- | ---: | ---: | ---: | ---: |",
+                f"| {_md_text_cell(_pl41)} | {_ps41['rows']:,} | {_sr_fmt_qty(_ps41['qty'])} | {_ps41['value']:,.2f} | {_ps41['days']} |",
+                f"| {_md_text_cell(_cl41)} | {_cs41['rows']:,} | {_sr_fmt_qty(_cs41['qty'])} | {_cs41['value']:,.2f} | {_cs41['days']} |",
+                f"| **Difference ({_cl41} − {_pl41})** | {_cs41['rows'] - _ps41['rows']:+,} | "
+                f"{_sr_fmt_qty(_cs41['qty'] - _ps41['qty'])} | {_r2(_cs41['value'] - _ps41['value']):,.2f} | "
+                f"{_cs41['days'] - _ps41['days']:+,} |",
+                f"| **Percentage Difference ({_cl41} vs {_pl41})** | — | — | {_sr_pct_label(_ps41['value'], _cs41['value'])} | — |",
+            ]
+            return _done("\n".join(_lines41), _chart([_pl41, _cl41], [_ps41["value"], _cs41["value"]],
+                                                     f"{_cl41} vs {_pl41}"))
+
+    # Top-5 categories by contribution to total sales (explicit ask only —
+    # a separate report from the full contribution table).
+    if re.search(r"top\s+(five|5)\b", low) and "categor" in low \
+            and re.search(r"\b(contribution|share|total sales)\b", low) and "Grpdesc" in cols:
+        _tcombos87 = [(c, moyr(c)) for c in months] if months else \
+            [(c, moyr(c)) for c in _sr_context_months(full_messages, 3)]
+        _agg87: dict[str, int] = {}
+        _scope87 = "all months in data"
+        if _tcombos87:
+            for _canon87, _yr87 in _tcombos87:
+                for _g, _p in _sr_category_paise(tools, _canon87, _yr87).items():
+                    _agg87[_g] = _agg87.get(_g, 0) + _p
+            _scope87 = ", ".join(_lab(c, y) for c, y in _tcombos87)
+        else:
+            _res87 = tools.run_sql(
+                "SELECT COALESCE(NULLIF(Grpdesc, ''), '(No category)') AS grp, "
+                "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise "
+                "FROM data GROUP BY grp"
+            )
+            if getattr(_res87, "success", False):
+                for _r in _res87.data or []:
+                    _agg87[str(_r.get("grp") or "(No category)")] = int(_r.get("value_paise") or 0)
+        _tot87 = sum(_agg87.values())
+        _top87 = sorted(_agg87.items(), key=lambda kv: -kv[1])[:5]
+        if _top87 and _tot87:
+            _comb87 = sum(p for _, p in _top87) / _tot87 * 100
+            _lines87 = [
+                f"**Top 5 categories by contribution to total sales ({_scope87}):**", "",
+                f"Combined share of top 5: {_comb87:.2f}% (Rs. {sum(p for _, p in _top87) / 100:,.2f} of Rs. {_tot87 / 100:,.2f}).", "",
+                "| Rank | Category | Sales Amount (Rs.) | Contribution (%) |",
+                "| ---: | --- | ---: | ---: |",
+            ]
+            _labs87, _vals87 = [], []
+            for _i, (_g, _p) in enumerate(_top87, 1):
+                _labs87.append(_g); _vals87.append(_p / 100)
+                _lines87.append(f"| {_i} | {_md_text_cell(_g)} | Rs. {_p / 100:,.2f} | {_p / _tot87 * 100:.2f}% |")
+            return _done("\n".join(_lines87), _chart(_labs87, _vals87, f"Top 5 Categories — {_scope87}"))
+
+    # Pie-chart category share for one month (single-series pie from the
+    # same category paise as the table).
+    if "pie" in low and "Grpdesc" in cols:
+        _pm = months or _sr_context_months(full_messages, 1)
+        if _pm:
+            _pc, _py = _pm[0], moyr(_pm[0])
+            _pd = _sr_category_paise(tools, _pc, _py)
+            _ptot = sum(_pd.values())
+            if _ptot:
+                _cats_p = sorted(_pd, key=lambda g: -_pd[g])
+                _plines = [
+                    f"**Category share of sales — {_lab(_pc, _py)}:**", "",
+                    "| Category | Sales Value (Rs.) | Contribution |",
+                    "| --- | ---: | ---: |",
+                ]
+                for _g in _cats_p:
+                    _plines.append(f"| {_md_text_cell(_g)} | {_pd[_g] / 100:,.2f} | {_pd[_g] / _ptot * 100:.2f}% |")
+                _plines.append(f"| **Total** | **{_ptot / 100:,.2f}** | **100.00%** |")
+                _pcharts = []
+                if not table_only(full_messages) and chart_allowed(full_messages):
+                    _pcharts = [{
+                        "type": "pie",
+                        "title": f"Category Share — {_lab(_pc, _py)}",
+                        "labels": _cats_p,
+                        "series": [{"name": "Sales Value (Rs.)",
+                                    "data": [_r2(_pd[g] / 100) for g in _cats_p]}],
+                    }]
+                return _done("\n".join(_plines), _pcharts)
+            return _done(f"No sales records found for {_lab(_pc, _py)} in this dataset.")
+
+    # Category contribution share per month — SINGLE source of truth: one
+    # grouped paise query per month drives the summary totals, the
+    # detailed/comparison table, the chart and the export metadata, so
+    # everything reconciles by construction. Monthly total = sum of the
+    # category paise (blank groups bucketed explicitly, never dropped);
+    # percentages are computed from unrounded paise.
+    if "contribution" in low and "Grpdesc" in cols:
+        _cmonths = months or _sr_context_months(full_messages, 3)
+        if _cmonths:
+            _combos = [(c, moyr(c)) for c in _cmonths]
+        else:
+            _qr = tools.run_sql(
+                "SELECT DISTINCT Month_Name, substr(Vmiti, 7, 4) AS yr FROM data WHERE Vmiti IS NOT NULL AND Vmiti != ''"
+            )
+            _combos = []
+            if getattr(_qr, "success", False):
+                _seen = set()
+                for _r in _qr.data or []:
+                    _k = (str(_r.get("Month_Name") or ""), str(_r.get("yr") or ""))
+                    if _k[0] and _k not in _seen:
+                        _seen.add(_k); _combos.append(_k)
+                _combos.sort(key=lambda t: (t[1], _sr_month_index(t[0])))
+        if not _combos:
+            return _done("No sales records found in this dataset.")
+        _month_data = []  # (canon, year, {category: paise}, total_paise)
+        for _canon, _yr in _combos:
+            _res = tools.run_sql(
+                "SELECT COALESCE(NULLIF(Grpdesc, ''), '(No category)') AS grp, "
+                "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise "
+                f"FROM data WHERE {_sr_month_where(_canon, _yr, group)} "
+                "GROUP BY grp ORDER BY value_paise DESC"
+            )
+            _d: dict[str, int] = {}
+            if getattr(_res, "success", False):
+                for _r in _res.data or []:
+                    _d[str(_r.get("grp") or "(No category)")] = int(_r.get("value_paise") or 0)
+            _month_data.append((_canon, _yr, _d, sum(_d.values())))
+        if not any(_md[3] for _md in _month_data):
+            return _done("No sales records found in this dataset.")
+        # Categories sorted by sales desc in the FIRST month (then by
+        # overall total); per-month detail tables likewise desc-sorted.
+        _cats = sorted(
+            {g for _, _, _d, _ in _month_data for g in _d},
+            key=lambda g: (-_month_data[0][2].get(g, 0),
+                           -sum(_md[2].get(g, 0) for _md in _month_data), g),
+        )
+        _meta = _report_meta(
+            config, "Monthly Sales Contribution",
+            heading="Monthly Sales Contribution by Product Category",
+            filters="; ".join(_lab(c, y) for c, y, _, _ in _month_data)
+                    + f" · Group: {group or 'all'}",
+            grouped_headers=[{"label": "Category", "span": 1}]
+            + [{"label": _lab(c, y), "span": 2} for c, y, _, _ in _month_data]
+            + [
+                {
+                    "label": f"{_lab(_month_data[j][0], _month_data[j][1])} vs {_lab(_month_data[i][0], _month_data[i][1])}",
+                    "span": 2,
+                }
+                for i, j in (
+                    [(k, k + 1) for k in range(len(_month_data) - 1)]
+                    + ([(0, len(_month_data) - 1)] if len(_month_data) > 2 else [])
+                )
+            ],
+            notes=[
+                "Category = Grpdesc (product group) from the sales register; blank groups shown as (No category).",
+                "Contribution % = category amount / monthly total x 100, computed from unrounded paise.",
+                "Summary, detailed table, chart and exports all use this same filtered dataset.",
+            ],
+        )
+        _lines = _report_header_lines(_meta)
+        _lines.append(_report_marker(_meta))
+        _lines.append("**Monthly sales contribution by product category:**")
+        _lines.append("")
+        if len(_month_data) == 1:
+            _canon, _yr, _d, _tot = _month_data[0]
+            _lines.append(f"**{_lab(_canon, _yr)}** (total Rs. {_tot / 100:,.2f})")
+            _lines.append("| Category | Sales Value (Rs.) | Contribution |")
+            _lines.append("| --- | ---: | ---: |")
+            for _g in sorted(_d, key=lambda g: -_d[g]):
+                _p = _d[_g]
+                _share = (_p / _tot * 100) if _tot else 0.0
+                _lines.append(f"| {_md_text_cell(_g)} | {_p / 100:,.2f} | {_share:.2f}% |")
+            _lines.append(f"| **Total** | **{_tot / 100:,.2f}** | **100.00%** |")
+        else:
+            # Consecutive-month changes (Shrawan->Bhadra, Bhadra->Ashwin)
+            # plus the explicit first-to-last change — every column labelled
+            # with its exact period pair, e.g. "Difference (Ashwin vs
+            # Shrawan)". Zero baselines use _sr_pct_label (New / N/A);
+            # intermediate-only categories stay visible with explicit 0.00.
+            _pair_idx = [(i, i + 1) for i in range(len(_month_data) - 1)]
+            if len(_month_data) > 2:
+                _pair_idx.append((0, len(_month_data) - 1))
+            _pair_lab = lambda i, j: (  # noqa: E731
+                f"{_lab(_month_data[j][0], _month_data[j][1])} vs {_lab(_month_data[i][0], _month_data[i][1])}"
+            )
+            _head = "| Category |" + "".join(
+                f" {_lab(c, y)} Value (Rs.) | {_lab(c, y)} % |" for c, y, _, _ in _month_data
+            ) + "".join(
+                f" Difference ({_pair_lab(i, j)}) (Rs.) | Change % ({_pair_lab(i, j)}) |"
+                for i, j in _pair_idx
+            )
+            _sep = "| ---" + " | ---:" * (2 * (len(_month_data) + len(_pair_idx))) + " |"
+            _lines.append(_head)
+            _lines.append(_sep)
+            for _g in _cats:
+                _cells = []
+                for _canon, _yr, _d, _tot in _month_data:
+                    _p = _d.get(_g, 0)
+                    _share = (_p / _tot * 100) if _tot else 0.0
+                    _cells.append(f"{_p / 100:,.2f}")
+                    _cells.append(f"{_share:.2f}%")
+                for _i, _j in _pair_idx:
+                    _pi = _month_data[_i][2].get(_g, 0)
+                    _pj = _month_data[_j][2].get(_g, 0)
+                    _cells.append(f"{(_pj - _pi) / 100:,.2f}")
+                    _cells.append(_sr_pct_label(_pi, _pj))
+                _lines.append(f"| {_md_text_cell(_g)} | " + " | ".join(_cells) + " |")
+            _tot_cells = []
+            for _canon, _yr, _d, _tot in _month_data:
+                _tot_cells.append(f"**{_tot / 100:,.2f}**")
+                _tot_cells.append("**100.00%**")
+            for _i, _j in _pair_idx:
+                _ti = _month_data[_i][3]
+                _tj = _month_data[_j][3]
+                _tot_cells.append(f"**{(_tj - _ti) / 100:,.2f}**")
+                _tot_cells.append(f"**{_sr_pct_label(_ti, _tj)}**")
+            _lines.append("| **Total** | " + " | ".join(_tot_cells) + " |")
+        _lines.append(
+            f"_Filters: {'; '.join(_lab(c, y) for c, y, _, _ in _month_data)} · Group: {group or 'all'} · "
+            "category amounts sum to each monthly total._"
+        )
+        _charts = []
+        if not table_only(full_messages) and chart_allowed(full_messages):
+            _charts = [{
+                "type": "bar",
+                "title": "Monthly Sales Contribution by Category",
+                "labels": _cats,
+                "series": [
+                    {"name": _lab(c, y),
+                     "data": [_r2(_d.get(g, 0) / 100) for g in _cats]}
+                    for c, y, _d, _ in _month_data
+                ],
+            }]
+        return _done("\n".join(_lines), _charts)
+
+    # Category totals across all data (no month specified): ranking by
+    # revenue desc (or asc for bottom/lowest asks), share of grand total.
+    if re.search(r"categor", low) and not months and not _sr_context_months(full_messages, 1) \
+            and not re.search(r"unstable|volatile|fluctuat", low) \
+            and "Grpdesc" in cols and re.search(r"\b(sales?|revenue|report|rank|top|bottom)\b", low):
+        _cres = tools.run_sql(
+            "SELECT COALESCE(NULLIF(Grpdesc, ''), '(No category)') AS grp, "
+            "COUNT(*) AS rows_count, COALESCE(SUM(Qty),0) AS qty, "
+            "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise "
+            "FROM data GROUP BY grp"
+        )
+        _crows = []
+        if getattr(_cres, "success", False):
+            for _r in _cres.data or []:
+                _crows.append((_r.get("grp") or "(No category)", int(_r.get("value_paise") or 0),
+                               float(_r.get("qty") or 0), int(_r.get("rows_count") or 0)))
+        if not _crows:
+            return _done("No sales records found in this dataset.")
+        _ctot = sum(p for _, p, _, _ in _crows)
+        _casc = bool(re.search(r"\b(bottom|lowest|least)\b", low))
+        _crows.sort(key=lambda t: t[1], reverse=not _casc)
+        _cn_m = re.search(r"\b(?:top|bottom)\s+(\d{1,3})\b", low)
+        _cn = int(_cn_m.group(1)) if _cn_m else None
+        _cshown = _crows[:_cn] if _cn else _crows
+        _ctitle = (f"{'Bottom' if _casc else 'Top'} {_cn} Categories by Sales" if _cn
+                   else "Category-wise sales (all months in data)")
+        _clines = [f"**{_ctitle}:**", "",
+                   "| Category | Records | Quantity | Sales Value (Rs.) | Share of Total |",
+                   "| --- | ---: | ---: | ---: | ---: |"]
+        for _g, _p, _q, _nr in _cshown:
+            _share = (_p / _ctot * 100) if _ctot else 0.0
+            _clines.append(f"| {_md_text_cell(_g)} | {_nr:,} | {_sr_fmt_qty(_q)} | Rs. {_p / 100:,.2f} | {_share:.2f}% |")
+        _clines.append(f"| **Total** | **{sum(r for _,_,_,r in _crows):,}** | **{_sr_fmt_qty(sum(q for _,_,q,_ in _crows))}** | **Rs. {_ctot / 100:,.2f}** | **100.00%** |")
+        _clines.append(f"_All months in data · grouping: Grpdesc · sorted by sales {'ascending' if _casc else 'descending'}._")
+        return _done("\n".join(_clines), _chart([g for g, *_ in _cshown], [p / 100 for _, p, _, _ in _cshown],
+                                               _ctitle))
+
+    # Category(group)-wise across months with difference and % difference.
+    if re.search(r"categor|group-wise|groupwise", low) and (months or _pair) and "Grpdesc" in cols \
+            and not (re.search(r"percentage\s+decline|percent\s+decline", low) and "absolute" not in low):
+        _use = (months or _pair)[:2]
+        _per = []
+        for _canon in _use:
+            _yr = moyr(_canon)
+            _res = tools.run_sql(
+                "SELECT COALESCE(NULLIF(Grpdesc, ''), '(No category)') AS grp, "
+                "COUNT(*) AS rows_count, COALESCE(SUM(Qty),0) AS qty, "
+                "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise "
+                f"FROM data WHERE {_sr_month_where(_canon, _yr, group)} GROUP BY grp"
+            )
+            _d = {}
+            if getattr(_res, "success", False):
+                for _r in _res.data or []:
+                    _d[str(_r.get("grp") or "(No category)")] = {
+                        "qty": float(_r.get("qty") or 0), "value": int(_r.get("value_paise") or 0) / 100,
+                        "rows": int(_r.get("rows_count") or 0)}
+            _per.append((_canon, _yr, _d))
+        _cats = sorted({g for _, _, d in _per for g in d},
+                       key=lambda g: -sum(d.get(g, {}).get("value", 0.0) for _, _, d in _per))
+        if not _cats:
+            return _done("No sales records found in this dataset.")
+        if len(_per) == 1:
+            _canon, _yr, _d = _per[0]
+            _totv = sum(v["value"] for v in _d.values()) or 0.0
+            _lines = [f"**Category-wise sales — {_lab(_canon, _yr)}:**", "",
+                      "| Category | Records | Quantity | Sales Value (Rs.) | Share |",
+                      "| --- | ---: | ---: | ---: | ---: |"]
+            for _g in _cats:
+                _s = _d.get(_g, {"rows": 0, "qty": 0.0, "value": 0.0})
+                _share = (_s["value"] / _totv * 100) if _totv else 0.0
+                _lines.append(f"| {_md_text_cell(_g)} | {_s['rows']:,} | {_sr_fmt_qty(_s['qty'])} | {_s['value']:,.2f} | {_share:.2f}% |")
+            _lines.append(f"_Filters: Month_Name = {_canon}, Vmiti year {_yr or 'all'} · grouping: Grpdesc._")
+            return _done("\n".join(_lines))
+        (_c1, _y1, _d1), (_c2, _y2, _d2) = _per[0], _per[1]
+        _l1, _l2 = _lab(_c1, _y1), _lab(_c2, _y2)
+
+        def _pct_val(_g):
+            _v1 = _d1.get(_g, {}).get("value", 0.0)
+            _v2 = _d2.get(_g, {}).get("value", 0.0)
+            if _v1 == 0:
+                return float("inf") if _v2 > 0 else float("-inf")
+            return (_v2 - _v1) / _v1 * 100
+
+        def _absdiff(_g):
+            return abs(_d2.get(_g, {}).get("value", 0.0) - _d1.get(_g, {}).get("value", 0.0))
+
+        _sort_label = "combined sales (highest first)"
+        if re.search(r"lowest to highest|ascending", low):
+            _cats.sort(key=lambda g: _d1.get(g, {}).get("value", 0.0))
+            _sort_label = f"{_l1} sales (lowest first)"
+        elif re.search(r"highest to lowest|descending", low):
+            _cats.sort(key=lambda g: -_d1.get(g, {}).get("value", 0.0))
+            _sort_label = f"{_l1} sales (highest first)"
+        elif re.search(r"absolute|largest difference|biggest difference", low):
+            _cats.sort(key=lambda g: -_absdiff(g))
+            _sort_label = "absolute difference (highest first)"
+        elif re.search(r"\b(sort|highest|most|largest)\b", low) and re.search(r"\b(declin|negative|drop|fall)\w*\b", low):
+            _cats.sort(key=lambda g: ((_pct_val(g) if _pct_val(g) != float("-inf") else float("inf")), -_absdiff(g)))
+            _sort_label = "percentage decline (highest first)"
+        elif re.search(r"\b(sort|highest|most|largest)\b", low) and re.search(r"\b(growth|increase|growing|rise)\w*\b", low):
+            _cats.sort(key=lambda g: (-_pct_val(g), -(_d2.get(g, {}).get("value", 0.0) - _d1.get(g, {}).get("value", 0.0))))
+            _sort_label = "percentage growth (highest first)"
+        elif re.search(r"\b(sort|highest|most|largest)\b", low) and _c2.lower() in low:
+            _cats.sort(key=lambda g: -_d2.get(g, {}).get("value", 0.0))
+            _sort_label = f"{_l2} sales (highest first)"
+        elif re.search(r"\b(sort|highest|most|largest)\b", low) and _c1.lower() in low:
+            _cats.sort(key=lambda g: -_d1.get(g, {}).get("value", 0.0))
+            _sort_label = f"{_l1} sales (highest first)"
+        _lines = [f"**Category-wise sales comparison:**", "",
+                  f"| Category | {_l1} Sales (Rs.) | {_l2} Sales (Rs.) | Difference (Rs.) | Growth / Decline (%) |",
+                  "| --- | ---: | ---: | ---: | ---: |"]
+        _labs, _vals = [], []
+        for _g in _cats:
+            _v1 = _d1.get(_g, {}).get("value", 0.0); _v2 = _d2.get(_g, {}).get("value", 0.0)
+            _pct = _sr_pct_label(_v1, _v2)
+            if _pct == "New":
+                _pct = f"New in {_l2} (compared with {_l1})"
+            _labs.append(_g); _vals.append(_v2)
+            _lines.append(f"| {_md_text_cell(_g)} | {_v1:,.2f} | {_v2:,.2f} | {_r2(_v2 - _v1):,.2f} | {_pct} |")
+        # Business summary from the same per-category figures as the table.
+        _tot1 = _r2(sum(_d1.get(g, {}).get("value", 0.0) for g in _cats))
+        _tot2 = _r2(sum(_d2.get(g, {}).get("value", 0.0) for g in _cats))
+        _inc = [g for g in _cats if _d2.get(g, {}).get("value", 0.0) > _d1.get(g, {}).get("value", 0.0)]
+        _dec = [g for g in _cats if _d2.get(g, {}).get("value", 0.0) < _d1.get(g, {}).get("value", 0.0)]
+        _verb = "increased" if _tot2 > _tot1 else "decreased" if _tot2 < _tot1 else "unchanged"
+        _lines += ["",
+                   "**Summary:**",
+                   f"- Total sales {_verb} by Rs. {abs(_r2(_tot2 - _tot1)):,.2f} ({_sr_pct_label(_tot1, _tot2)}) — {_l1} Rs. {_tot1:,.2f} → {_l2} Rs. {_tot2:,.2f}.",
+                   f"- Categories with increasing sales ({len(_inc)}): {', '.join(_md_text_cell(g) for g in _inc) or 'none'}.",
+                   f"- Categories with declining sales ({len(_dec)}): {', '.join(_md_text_cell(g) for g in _dec) or 'none'}.",
+                   ]
+        _pos = [(g, _d2.get(g, {}).get("value", 0.0) - _d1.get(g, {}).get("value", 0.0)) for g in _inc]
+        _neg = [(g, _d2.get(g, {}).get("value", 0.0) - _d1.get(g, {}).get("value", 0.0)) for g in _dec]
+        if _pos:
+            _g, _dv = max(_pos, key=lambda t: t[1])
+            _lines.append(f"- Largest positive increase (amount): {_md_text_cell(_g)} +Rs. {_r2(_dv):,.2f} ({_sr_pct_label(_d1.get(_g, {}).get('value', 0.0), _d2.get(_g, {}).get('value', 0.0))}).")
+        if _neg:
+            _g, _dv = min(_neg, key=lambda t: t[1])
+            _lines.append(f"- Largest negative amount change: {_md_text_cell(_g)} Rs. {_r2(_dv):,.2f} ({_sr_pct_label(_d1.get(_g, {}).get('value', 0.0), _d2.get(_g, {}).get('value', 0.0))}).")
+        _fin = [(g, _pct_val(g)) for g in _cats if _pct_val(g) not in (float("inf"), float("-inf"))]
+        if _fin:
+            _g, _pv = min(_fin, key=lambda t: t[1])
+            _lines.append(f"- Highest percentage decline: {_md_text_cell(_g)} {_pv:+,.2f}% (Rs. {_d1.get(_g, {}).get('value', 0.0):,.2f} → Rs. {_d2.get(_g, {}).get('value', 0.0):,.2f}).")
+        _lines.append(f"_Filters: {_l1}, {_l2} · grouping: Grpdesc · sorted by {_sort_label} · difference = {_l2} − {_l1}._")
+        return _done("\n".join(_lines), _chart(_labs, _vals, f"Category Sales — {_l2}"))
+
+    # Category percentage-decline ranking (by % change, not absolute Rs.).
+    if "categor" in low and len(_pair) >= 2 and "Grpdesc" in cols \
+            and re.search(r"\b(declin\w*|decrease|drop|fall\w*)\b", low) \
+            and re.search(r"\b(highest|most|percentage|percent|largest|biggest)\b", low):
+        _qc1, _qc2 = _pair[0], _pair[1]
+        _qy1, _qy2 = moyr(_qc1), moyr(_qc2)
+        _qd1 = _sr_category_paise(tools, _qc1, _qy1)
+        _qd2 = _sr_category_paise(tools, _qc2, _qy2)
+        _qrows = []
+        for _g in set(_qd1) | set(_qd2):
+            _v1 = _qd1.get(_g, 0); _v2 = _qd2.get(_g, 0)
+            if _v1 > 0 and _v2 < _v1:
+                _qrows.append((_g, _v1, _v2, (_v2 - _v1) / _v1 * 100))
+        _qrows.sort(key=lambda t: t[3])
+        _ql1, _ql2 = _lab(_qc1, _qy1), _lab(_qc2, _qy2)
+        _qlines = [
+            f"**Categories with the Highest Percentage Decline — {_ql1} → {_ql2}:**", "",
+            f"| Category | {_ql1} Sales (Rs.) | {_ql2} Sales (Rs.) | Difference (Rs.) | % Change |",
+            "| --- | ---: | ---: | ---: | ---: |",
+        ]
+        _qlabs, _qvals = [], []
+        for _g, _v1, _v2, _pc in _qrows[:5]:
+            _qlabs.append(_g); _qvals.append(_v1 / 100)
+            _qlines.append(f"| {_md_text_cell(_g)} | {_v1 / 100:,.2f} | {_v2 / 100:,.2f} | "
+                           f"{(_v2 - _v1) / 100:,.2f} | {_pc:+,.2f}% |")
+        if not _qrows:
+            _qlines.append(f"_No category declined from {_ql1} to {_ql2}._")
+        _qlines.append(f"_Filters: {_ql1} → {_ql2} · grouping: Grpdesc · sorted by % change ascending._")
+        return _done("\n".join(_qlines), _chart(_qlabs, _qvals, f"Category % Decline — {_ql1} → {_ql2}"))
+
+    # Products whose revenue dropped by more than X% between months.
+    _drop_m = re.search(r"\b(?:dropped|declined|decreased|fell)\s+by\s+(?:more than\s+)?(\d+(?:\.\d+)?)\s*%", low)
+    if _drop_m and "product" in low and len(_pair) >= 2 and "Pdesc" in cols:
+        _thr_drop = float(_drop_m.group(1))
+        _dc1, _dc2 = _pair[0], _pair[1]
+        _dy1, _dy2 = moyr(_dc1), moyr(_dc2)
+        _dd1 = _prod_sums(_dc1, _dy1, group)
+        _dd2 = _prod_sums(_dc2, _dy2, group)
+        _drows = []
+        for _pn in set(_dd1) | set(_dd2):
+            _v1 = _dd1.get(_pn, {}).get("value", 0.0); _v2 = _dd2.get(_pn, {}).get("value", 0.0)
+            if _v1 > 0:
+                _pc = (_v2 - _v1) / _v1 * 100
+                if _pc < -_thr_drop:
+                    _drows.append((_pn, _dd1.get(_pn, {}), _v1, _v2, _pc))
+        _drows.sort(key=lambda t: t[4])
+        _dl1, _dl2 = _lab(_dc1, _dy1), _lab(_dc2, _dy2)
+        _dlines = [
+            f"**Products with Sales Revenue Drop Over {_thr_drop:g}% — {_dl1} → {_dl2}:**", "",
+            "| Product Code | Product Name | Previous Month Sales (Rs.) | Current Month Sales (Rs.) | Difference (Rs.) | % Change |",
+            "| --- | --- | ---: | ---: | ---: | ---: |",
+        ]
+        _dlabs, _dvals = [], []
+        for _pn, _s1, _v1, _v2, _pc in _drows:
+            _dlabs.append(_pn); _dvals.append(_v1)
+            _dlines.append(f"| {_md_text_cell(_s1.get('code') or '—')} | {_md_text_cell(_pn)} | "
+                           f"{_v1:,.2f} | {_v2:,.2f} | {_r2(_v2 - _v1):,.2f} | {_pc:+,.2f}% |")
+        if not _drows:
+            _dlines.append(f"_No product dropped by more than {_thr_drop:g}%._")
+        _dlines.append(f"_Filters: {_dl1} → {_dl2} · Group: {group or 'all'} · sorted by % change ascending._")
+        return _done("\n".join(_dlines), _chart(_dlabs, _dvals, f"Product Revenue Drops — {_dl1} → {_dl2}"))
+
+    # Products that recovered after a decline (down then up across 3 months).
+    if "product" in low and re.search(r"\brecover\w*\b", low) and "Pdesc" in cols:
+        _rq = tools.run_sql(
+            "SELECT DISTINCT Month_Name, substr(Vmiti, 7, 4) AS yr FROM data WHERE Vmiti IS NOT NULL AND Vmiti != ''"
+        )
+        _rcombos = []
+        if getattr(_rq, "success", False):
+            _rseen = set()
+            for _r in _rq.data or []:
+                _canon_r = _BS_MONTHS.get(str(_r.get("Month_Name") or "").lower(),
+                                          (0, str(_r.get("Month_Name") or "")))[1]
+                _k = (_canon_r, str(_r.get("yr") or ""))
+                if _k[0] and _k not in _rseen:
+                    _rseen.add(_k); _rcombos.append(_k)
+            _rcombos.sort(key=lambda t: (t[1], _sr_month_index(t[0])))
+        _ruse = [(c, y) for c, y in _rcombos if c in months] if months else _rcombos[-3:]
+        if len(_ruse) >= 3:
+            _ruse = _ruse[-3:]
+            _rdicts = [_prod_sums(c, y, group) for c, y in _ruse]
+            _rrec = []
+            _codes_r = {}
+            for _d_r in _rdicts:
+                for _pn, _s in _d_r.items():
+                    _codes_r.setdefault(_pn, _s.get("code") or "—")
+            for _pn in set(_rdicts[0]) | set(_rdicts[1]) | set(_rdicts[2]):
+                _v1 = _rdicts[0].get(_pn, {}).get("value", 0.0)
+                _v2 = _rdicts[1].get(_pn, {}).get("value", 0.0)
+                _v3 = _rdicts[2].get(_pn, {}).get("value", 0.0)
+                if _v2 < _v1 and _v3 > _v2:
+                    _rrec.append((_pn, _v1, _v2, _v3))
+            _rrec.sort(key=lambda t: -(t[3] - t[2]))
+            _rl1, _rl2, _rl3 = (_lab(c, y) for c, y in _ruse)
+            _rlines = [
+                f"**Products that recovered after a decline ({_rl1} → {_rl2} → {_rl3}):** {len(_rrec)}", "",
+                "| Product Code | Product Name | Previous Sales (Rs.) | Dip Sales (Rs.) | Recovered Sales (Rs.) |",
+                "| --- | --- | ---: | ---: | ---: |",
+            ]
+            for _pn, _v1, _v2, _v3 in _rrec[:20]:
+                _rlines.append(f"| {_md_text_cell(_codes_r.get(_pn, '—'))} | {_md_text_cell(_pn)} | Rs. {_v1:,.2f} | Rs. {_v2:,.2f} | Rs. {_v3:,.2f} |")
+            if len(_rrec) > 20:
+                _rlines.append(f"_…and {len(_rrec) - 20} more recovered products._")
+            return _done("\n".join(_rlines))
+
+    # Unstable category trends (widest swing relative to average).
+    if re.search(r"unstable|volatile|fluctuat", low) and "categor" in low and "Grpdesc" in cols:
+        _uq = tools.run_sql(
+            "SELECT DISTINCT Month_Name, substr(Vmiti, 7, 4) AS yr FROM data WHERE Vmiti IS NOT NULL AND Vmiti != ''"
+        )
+        _ucombos = []
+        if getattr(_uq, "success", False):
+            _useen = set()
+            for _r in _uq.data or []:
+                _canon_u = _BS_MONTHS.get(str(_r.get("Month_Name") or "").lower(),
+                                          (0, str(_r.get("Month_Name") or "")))[1]
+                _k = (_canon_u, str(_r.get("yr") or ""))
+                if _k[0] and _k not in _useen:
+                    _useen.add(_k); _ucombos.append(_k)
+            _ucombos.sort(key=lambda t: (t[1], _sr_month_index(t[0])))
+        _useries: dict[str, list[int]] = {}
+        for _canon_u, _yr_u in _ucombos:
+            for _g, _p in _sr_category_paise(tools, _canon_u, _yr_u).items():
+                _useries.setdefault(_g, []).append(_p)
+        _urows = []
+        for _g, _series in _useries.items():
+            _avg_u = sum(_series) / len(_series) if _series else 0
+            if _avg_u > 0:
+                _urows.append((_g, _series, (max(_series) - min(_series)) / _avg_u * 100))
+        _urows.sort(key=lambda t: -t[2])
+        _ulines = [
+            "**Most unstable categories (widest swing vs average monthly sales):**", "",
+            "| Category | Min Month (Rs.) | Max Month (Rs.) | Average (Rs.) | Swing % |",
+            "| --- | ---: | ---: | ---: | ---: |",
+        ]
+        for _g, _series, _swing in _urows[:5]:
+            _ulines.append(
+                f"| {_md_text_cell(_g)} | Rs. {min(_series) / 100:,.2f} | Rs. {max(_series) / 100:,.2f} | "
+                f"Rs. {sum(_series) / len(_series) / 100:,.2f} | {_swing:.2f}% |"
+            )
+        _ulines.append(f"_Across {len(_ucombos)} months in data · swing = (max − min) / average × 100._")
+        return _done("\n".join(_ulines))
+
+    # Highest-revenue product in each category.
+    if "product" in low and "categor" in low and re.search(r"\b(highest|top|best)\b", low) \
+            and re.search(r"\b(each|every|per)\b", low) and "Pdesc" in cols:
+        _scope86 = _sr_month_where(months[0], moyr(months[0]), None) if months else "1=1"
+        _code86 = "MIN(Pshortname) AS code, " if "Pshortname" in cols else "'—' AS code, "
+        _res86 = tools.run_sql(
+            f"SELECT COALESCE(NULLIF(Grpdesc, ''), '(No category)') AS grp, {_code86}Pdesc AS prod, "
+            "COALESCE(SUM(Qty),0) AS qty, "
+            "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise "
+            f"FROM data WHERE {_scope86} GROUP BY grp, Pdesc"
+        )
+        _best86: dict[str, tuple] = {}
+        _cat_tot86: dict[str, int] = {}
+        if getattr(_res86, "success", False):
+            for _r in _res86.data or []:
+                _g = str(_r.get("grp") or "(No category)")
+                _paise86 = int(_r.get("value_paise") or 0)
+                _cat_tot86[_g] = _cat_tot86.get(_g, 0) + _paise86
+                if _g not in _best86 or _paise86 > _best86[_g][2]:
+                    _best86[_g] = (str(_r.get("prod") or ""), str(_r.get("code") or "—"), _paise86,
+                                   float(_r.get("qty") or 0))
+        _scope_lab86 = _lab(months[0], moyr(months[0])) if months else "all months in data"
+        _lines86 = [
+            f"**Highest-revenue product in each category — {_scope_lab86}:**", "",
+            "| Category | Product Code | Product Name | Quantity Sold | Sales Amount (Rs.) | Share of Category |",
+            "| --- | --- | --- | ---: | ---: | ---: |",
+        ]
+        _labs86, _vals86 = [], []
+        for _g in sorted(_best86, key=lambda g: -_best86[g][2]):
+            _pn, _code, _paise86, _qty86 = _best86[_g]
+            _share86 = (_paise86 / _cat_tot86[_g] * 100) if _cat_tot86.get(_g) else 0.0
+            _labs86.append(_pn); _vals86.append(_paise86 / 100)
+            _lines86.append(f"| {_md_text_cell(_g)} | {_md_text_cell(_code)} | {_md_text_cell(_pn)} | "
+                            f"{_sr_fmt_qty(_qty86)} | Rs. {_paise86 / 100:,.2f} | {_share86:.2f}% |")
+        return _done("\n".join(_lines86), _chart(_labs86, _vals86, "Top Product per Category"))
+
+    # Products that recovered after a decline (down then up, 3 months).
+    if "product" in low and re.search(r"\brecover\w*\b", low) and "Pdesc" in cols:
+        _rq = tools.run_sql(
+            "SELECT DISTINCT Month_Name, substr(Vmiti, 7, 4) AS yr FROM data WHERE Vmiti IS NOT NULL AND Vmiti != ''"
+        )
+        _rcombos = []
+        if getattr(_rq, "success", False):
+            _rseen = set()
+            for _r in _rq.data or []:
+                _canon_r = _BS_MONTHS.get(str(_r.get("Month_Name") or "").lower(),
+                                          (0, str(_r.get("Month_Name") or "")))[1]
+                _k = (_canon_r, str(_r.get("yr") or ""))
+                if _k[0] and _k not in _rseen:
+                    _rseen.add(_k); _rcombos.append(_k)
+            _rcombos.sort(key=lambda t: (t[1], _sr_month_index(t[0])))
+        _ruse = [(c, y) for c, y in _rcombos if c in months] if months else _rcombos[-3:]
+        if len(_ruse) >= 3:
+            _ruse = _ruse[-3:]
+            _rdicts = [_prod_sums(c, y, group) for c, y in _ruse]
+            _rrec = []
+            _codes_r = {}
+            for _d_r in _rdicts:
+                for _pn, _s in _d_r.items():
+                    _codes_r.setdefault(_pn, _s.get("code") or "—")
+            for _pn in set(_rdicts[0]) | set(_rdicts[1]) | set(_rdicts[2]):
+                _v1 = _rdicts[0].get(_pn, {}).get("value", 0.0)
+                _v2 = _rdicts[1].get(_pn, {}).get("value", 0.0)
+                _v3 = _rdicts[2].get(_pn, {}).get("value", 0.0)
+                if _v2 < _v1 and _v3 > _v2:
+                    _rrec.append((_pn, _v1, _v2, _v3))
+            _rrec.sort(key=lambda t: -(t[3] - t[2]))
+            _rl1, _rl2, _rl3 = (_lab(c, y) for c, y in _ruse)
+            _rlines = [
+                f"**Products that recovered after a decline ({_rl1} → {_rl2} → {_rl3}):** {len(_rrec)}", "",
+                "| Product Code | Product Name | Previous Sales (Rs.) | Dip Sales (Rs.) | Recovered Sales (Rs.) |",
+                "| --- | --- | ---: | ---: | ---: |",
+            ]
+            for _pn, _v1, _v2, _v3 in _rrec[:20]:
+                _rlines.append(f"| {_md_text_cell(_codes_r.get(_pn, '—'))} | {_md_text_cell(_pn)} | Rs. {_v1:,.2f} | Rs. {_v2:,.2f} | Rs. {_v3:,.2f} |")
+            if len(_rrec) > 20:
+                _rlines.append(f"_…and {len(_rrec) - 20} more recovered products._")
+            return _done("\n".join(_rlines))
+
+    # Unstable category trends (widest swing relative to average).
+    if re.search(r"unstable|volatile|fluctuat", low) and "categor" in low and "Grpdesc" in cols:
+        _uq = tools.run_sql(
+            "SELECT DISTINCT Month_Name, substr(Vmiti, 7, 4) AS yr FROM data WHERE Vmiti IS NOT NULL AND Vmiti != ''"
+        )
+        _ucombos = []
+        if getattr(_uq, "success", False):
+            _useen = set()
+            for _r in _uq.data or []:
+                _canon_u = _BS_MONTHS.get(str(_r.get("Month_Name") or "").lower(),
+                                          (0, str(_r.get("Month_Name") or "")))[1]
+                _k = (_canon_u, str(_r.get("yr") or ""))
+                if _k[0] and _k not in _useen:
+                    _useen.add(_k); _ucombos.append(_k)
+            _ucombos.sort(key=lambda t: (t[1], _sr_month_index(t[0])))
+        _useries: dict[str, list[int]] = {}
+        for _canon_u, _yr_u in _ucombos:
+            for _g, _p in _sr_category_paise(tools, _canon_u, _yr_u).items():
+                _useries.setdefault(_g, []).append(_p)
+        _urows = []
+        for _g, _series in _useries.items():
+            _avg_u = sum(_series) / len(_series) if _series else 0
+            if _avg_u > 0:
+                _urows.append((_g, _series, (max(_series) - min(_series)) / _avg_u * 100))
+        _urows.sort(key=lambda t: -t[2])
+        _ulines = [
+            "**Most unstable categories (widest swing vs average monthly sales):**", "",
+            "| Category | Min Month (Rs.) | Max Month (Rs.) | Average (Rs.) | Swing % |",
+            "| --- | ---: | ---: | ---: | ---: |",
+        ]
+        for _g, _series, _swing in _urows[:5]:
+            _ulines.append(
+                f"| {_md_text_cell(_g)} | Rs. {min(_series) / 100:,.2f} | Rs. {max(_series) / 100:,.2f} | "
+                f"Rs. {sum(_series) / len(_series) / 100:,.2f} | {_swing:.2f}% |"
+            )
+        _ulines.append(f"_Across {len(_ucombos)} months in data · swing = (max − min) / average × 100._")
+        return _done("\n".join(_ulines))
+
+    # Highest-revenue product in each category.
+    if "product" in low and "categor" in low and re.search(r"\b(highest|top|best)\b", low) \
+            and re.search(r"\b(each|every|per)\b", low) and "Pdesc" in cols:
+        _scope86 = _sr_month_where(months[0], moyr(months[0]), None) if months else "1=1"
+        _code86 = "MIN(Pshortname) AS code, " if "Pshortname" in cols else "'—' AS code, "
+        _res86 = tools.run_sql(
+            f"SELECT COALESCE(NULLIF(Grpdesc, ''), '(No category)') AS grp, {_code86}Pdesc AS prod, "
+            "COALESCE(SUM(Qty),0) AS qty, "
+            "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise "
+            f"FROM data WHERE {_scope86} GROUP BY grp, Pdesc"
+        )
+        _best86: dict[str, tuple] = {}
+        _cat_tot86: dict[str, int] = {}
+        if getattr(_res86, "success", False):
+            for _r in _res86.data or []:
+                _g = str(_r.get("grp") or "(No category)")
+                _paise86 = int(_r.get("value_paise") or 0)
+                _cat_tot86[_g] = _cat_tot86.get(_g, 0) + _paise86
+                if _g not in _best86 or _paise86 > _best86[_g][2]:
+                    _best86[_g] = (str(_r.get("prod") or ""), str(_r.get("code") or "—"), _paise86,
+                                   float(_r.get("qty") or 0))
+        _scope_lab86 = _lab(months[0], moyr(months[0])) if months else "all months in data"
+        _lines86 = [
+            f"**Highest-revenue product in each category — {_scope_lab86}:**", "",
+            "| Category | Product Code | Product Name | Quantity Sold | Sales Amount (Rs.) | Share of Category |",
+            "| --- | --- | --- | ---: | ---: | ---: |",
+        ]
+        _labs86, _vals86 = [], []
+        for _g in sorted(_best86, key=lambda g: -_best86[g][2]):
+            _pn, _code, _paise86, _qty86 = _best86[_g]
+            _share86 = (_paise86 / _cat_tot86[_g] * 100) if _cat_tot86.get(_g) else 0.0
+            _labs86.append(_pn); _vals86.append(_paise86 / 100)
+            _lines86.append(f"| {_md_text_cell(_g)} | {_md_text_cell(_code)} | {_md_text_cell(_pn)} | "
+                            f"{_sr_fmt_qty(_qty86)} | Rs. {_paise86 / 100:,.2f} | {_share86:.2f}% |")
+        return _done("\n".join(_lines86), _chart(_labs86, _vals86, "Top Product per Category"))
+
+    # Percentage movers: highest % increase / decrease by product.
+    if (re.search(r"\b(percent|percentage|%)\b", low)
+            and re.search(r"\b(increase|decrease|change|growth|drop|fall|rise|decline)\b", low)
+            and len(_pair) >= 2 and "Pdesc" in cols):
+        _m1, _m2 = _pair[0], _pair[1]
+        _y1, _y2 = moyr(_m1), moyr(_m2)
+        _d1, _d2 = _prod_sums(_m1, _y1, group), _prod_sums(_m2, _y2, group)
+        _movers = []
+        for _p in set(_d1) | set(_d2):
+            _v1 = _d1.get(_p, {}).get("value", 0.0); _v2 = _d2.get(_p, {}).get("value", 0.0)
+            if _v1 > 0:
+                _movers.append((_p, _v1, _v2, (_v2 - _v1) / _v1 * 100))
+        _want_dec = bool(re.search(r"\b(decrease|drop|fall|decline)\b", low))
+        _movers.sort(key=lambda t: t[3], reverse=not _want_dec)
+        _top = _movers[:5]
+        if _top:
+            _kind = "decrease" if _want_dec else "increase"
+            _best = _top[0]
+            _lines = [
+                f"**Highest percentage {_kind}:** {_md_text_cell(_best[0])} — {_best[3]:+,.2f}% "
+                f"(Rs. {_best[1]:,.2f} in {_lab(_m1, _y1)} → Rs. {_best[2]:,.2f} in {_lab(_m2, _y2)}).", "",
+                f"| Product | {_lab(_m1, _y1)} (Rs.) | {_lab(_m2, _y2)} (Rs.) | % Change |",
+                "| --- | ---: | ---: | ---: |",
+            ]
+            _labs, _vals = [], []
+            for _p, _v1, _v2, _pc in _top:
+                _labs.append(_p); _vals.append(_v2)
+                _lines.append(f"| {_md_text_cell(_p)} | {_v1:,.2f} | {_v2:,.2f} | {_pc:+,.2f}% |")
+            _lines.append(f"_Filters: {_lab(_m1, _y1)} vs {_lab(_m2, _y2)} · Group: {group or 'all'} · "
+                          "only products with base-month sales are ranked by %._")
+            return _done("\n".join(_lines), _chart(_labs, _vals, f"Top {_kind} by % ({_lab(_m2, _y2)})"))
+
+    # Newly sold products in target month (absent in base month).
+    if "newly" in low and months and "Pdesc" in cols:
+        _target = months[0]; _ty = moyr(_target)
+        if len(months) >= 2:
+            _base, _by = months[1], moyr(months[1])
+        else:
+            _base, _by = _sr_prev_month(_target, _ty)
+        _td = _prod_sums(_target, _ty, group)
+        _bd = _prod_sums(_base, _by, group)
+        _new = sorted(((p, s) for p, s in _td.items() if p not in _bd), key=lambda t: -t[1]["value"])
+        if not _new:
+            return _done(f"No newly sold products in {_lab(_target, _ty)} (everything there was also sold in {_lab(_base, _by)}).")
+        _lines = [f"**Newly sold products in {_lab(_target, _ty)}** (not sold in {_lab(_base, _by)}): {len(_new)}", "",
+                  "| Product | Quantity | Sales Value (Rs.) |",
+                  "| --- | ---: | ---: |"]
+        _labs, _vals = [], []
+        for _p, _s in _new:
+            _labs.append(_p); _vals.append(_s["value"])
+            _lines.append(f"| {_md_text_cell(_p)} | {_sr_fmt_qty(_s['qty'])} | {_s['value']:,.2f} |")
+        return _done("\n".join(_lines), _chart(_labs, _vals, f"Newly Sold in {_lab(_target, _ty)}"))
+
+    # Products sold in first month but not the second.
+    if re.search(r"\bbut not in\b|\bnot sold in\b|\bnot in\b", low) and len(months) >= 2 and "Pdesc" in cols:
+        _f1, _f2 = months[0], months[1]
+        _fy1, _fy2 = moyr(_f1), moyr(_f2)
+        _d1 = _prod_sums(_f1, _fy1, group); _d2 = _prod_sums(_f2, _fy2, group)
+        _gone = sorted(((p, s) for p, s in _d1.items() if p not in _d2), key=lambda t: -t[1]["value"])
+        if not _gone:
+            return _done(f"No products were sold in {_lab(_f1, _fy1)} but absent in {_lab(_f2, _fy2)}.")
+        _lines = [f"**Sold in {_lab(_f1, _fy1)} but not in {_lab(_f2, _fy2)}:** {len(_gone)}", "",
+                  "| Product | Quantity | Sales Value (Rs.) |",
+                  "| --- | ---: | ---: |"]
+        _labs, _vals = [], []
+        for _p, _s in _gone:
+            _labs.append(_p); _vals.append(_s["value"])
+            _lines.append(f"| {_md_text_cell(_p)} | {_sr_fmt_qty(_s['qty'])} | {_s['value']:,.2f} |")
+        return _done("\n".join(_lines), _chart(_labs, _vals, f"Only in {_lab(_f1, _fy1)}"))
+
+    _product = _sr_product_match(tools, latest) if "Pdesc" in cols else None
+
+    # One named product compared across two months.
+    if _product and len(_pair) >= 2 and ("compare" in low or len(months) >= 2):
+        _rows_p = []
+        for _canon in _pair[:2]:
+            _yr = moyr(_canon)
+            _s = _sr_summary(tools, _sr_month_where(_canon, _yr, group) + f" AND Pdesc = '{esc(_product)}'")
+            _rows_p.append((_canon, _yr, _s))
+        (_c1, _y1, _s1), (_c2, _y2, _s2) = _rows_p[0], _rows_p[1]
+        _l1, _l2 = _lab(_c1, _y1), _lab(_c2, _y2)
+        _pct = _sr_pct_label(_s1["value"], _s2["value"])
+        _lines = [f"**{_product} — {_l1} vs {_l2}:**", "",
+                  "| Month | Records | Quantity | Sales Value (Rs.) |",
+                  "| --- | ---: | ---: | ---: |",
+                  f"| {_l1} | {_s1['rows']:,} | {_sr_fmt_qty(_s1['qty'])} | {_s1['value']:,.2f} |",
+                  f"| {_l2} | {_s2['rows']:,} | {_sr_fmt_qty(_s2['qty'])} | {_s2['value']:,.2f} |",
+                  f"| **Difference ({_l2} − {_l1})** | {_s2['rows'] - _s1['rows']:+,} | {_sr_fmt_qty(_s2['qty'] - _s1['qty'])} | {_r2(_s2['value'] - _s1['value']):,.2f} |",
+                  f"| **Percentage Difference ({_l2} vs {_l1})** | — | — | {_pct} |",
+                  f"_Filters: product = {_product} · Group: {group or 'all'}._"]
+        return _done("\n".join(_lines), _chart([_l1, _l2], [_s1["value"], _s2["value"]], _product))
+
+    # Two named groups compared (never silently omit a requested group).
+    _groups = _sr_group_matches(tools, latest) if "Grpdesc" in cols else []
+    if len(_groups) >= 2:
+        _mcanon = months[0] if months else None
+        _myr = moyr(_mcanon) if _mcanon else None
+        _rows_g = []
+        for _g in _groups:
+            _whr = f"Grpdesc = '{esc(_g)}'"
+            if _mcanon:
+                _whr = _sr_month_where(_mcanon, _myr, _g)
+            _rows_g.append((_g, _sr_summary(tools, _whr)))
+        _lines = [f"**Group sales comparison{' — ' + _lab(_mcanon, _myr) if _mcanon else ''}:**", "",
+                  "| Group | Records | Quantity | Sales Value (Rs.) |",
+                  "| --- | ---: | ---: | ---: |"]
+        _labs, _vals = [], []
+        for _g, _s in _rows_g:
+            _labs.append(_g); _vals.append(_s["value"])
+            _lines.append(f"| {_md_text_cell(_g)} | {_s['rows']:,} | {_sr_fmt_qty(_s['qty'])} | {_s['value']:,.2f} |")
+            if _s["rows"] == 0:
+                _lines.append(f"_No matching records for group {_g}._")
+        if len(_rows_g) == 2:
+            (_g1, _s1), (_g2, _s2) = _rows_g[0], _rows_g[1]
+            _pct = _sr_pct_label(_s1["value"], _s2["value"])
+            _lines.append(f"| **Difference ({_g2} − {_g1})** | {_s2['rows'] - _s1['rows']:+,} | {_sr_fmt_qty(_s2['qty'] - _s1['qty'])} | {_r2(_s2['value'] - _s1['value']):,.2f} |")
+            _lines.append(f"| **Percentage Difference ({_g2} vs {_g1})** | — | — | {_pct} |")
+        return _done("\n".join(_lines), _chart(_labs, _vals, "Group Sales Comparison"))
+
+    # Product-set comparison: union of both months' top products.
+    if "compare" in low and len(_pair) >= 2 and ("product" in low or _hist_top_products):
+        _m1, _m2 = _pair[0], _pair[1]
+        _y1, _y2 = moyr(_m1), moyr(_m2)
+        _d1 = _prod_sums(_m1, _y1, group); _d2 = _prod_sums(_m2, _y2, group)
+        _top1 = [p for p, _ in sorted(_d1.items(), key=lambda kv: -kv[1]["value"])[:5]]
+        _top2 = [p for p, _ in sorted(_d2.items(), key=lambda kv: -kv[1]["value"])[:5]]
+        _union = _top1 + [p for p in _top2 if p not in _top1]
+        _l1, _l2 = _lab(_m1, _y1), _lab(_m2, _y2)
+        _lines = [f"**Top products comparison — {_l1} vs {_l2}:**", "",
+                  f"| Product | {_l1} Qty | {_l1} Value (Rs.) | {_l2} Qty | {_l2} Value (Rs.) | Difference (Rs.) | % Difference |",
+                  "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
+        _labs, _vals = [], []
+        for _p in _union:
+            _a = _d1.get(_p, {"qty": 0.0, "value": 0.0}); _b = _d2.get(_p, {"qty": 0.0, "value": 0.0})
+            _pct = _sr_pct_label(_a["value"], _b["value"])
+            _labs.append(_p); _vals.append(_b["value"])
+            _lines.append(f"| {_md_text_cell(_p)} | {_sr_fmt_qty(_a['qty'])} | {_a['value']:,.2f} | "
+                          f"{_sr_fmt_qty(_b['qty'])} | {_b['value']:,.2f} | {_r2(_b['value'] - _a['value']):,.2f} | {_pct} |")
+        _lines.append(f"_Filters: top-5 products of each month (union) · Group: {group or 'all'}._")
+        return _done("\n".join(_lines), _chart(_labs, _vals, f"Top Products — {_l2}"))
+
+    # Top-N products in month(s).
+    if re.search(r"\btop\b", low) and re.search(r"\b(products?|items?)\b", low) and months and "Pdesc" in cols:
+        _tm = re.search(r"\btop\s+(\d{1,3})\b", low)
+        _tw = re.search(r"\btop\s+(one|two|three|four|five|six|seven|eight|nine|ten)\b", low)
+        _words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+                  "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+        _n = int(_tm.group(1)) if _tm else (_words[_tw.group(1)] if _tw else 5)
+        _labs, _vals = [], []
+        _lines = []
+        for _canon in months:
+            _yr = moyr(_canon)
+            _d = _prod_sums(_canon, _yr, group)
+            _ranked = sorted(_d.items(), key=lambda kv: -kv[1]["value"])[:_n]
+            _lines.append(f"**Top {len(_ranked)} products — {_lab(_canon, _yr)}:**")
+            _lines.append("")
+            _lines.append("| Rank | Product | Quantity | Sales Value (Rs.) |")
+            _lines.append("| ---: | --- | ---: | ---: |")
+            for _i, (_p, _s) in enumerate(_ranked, 1):
+                if len(months) == 1:
+                    _labs.append(_p); _vals.append(_s["value"])
+                _lines.append(f"| {_i} | {_md_text_cell(_p)} | {_sr_fmt_qty(_s['qty'])} | {_s['value']:,.2f} |")
+            _lines.append(f"_Filters: Month_Name = {_canon}, Vmiti year {_yr or 'all'} · Group: {group or 'all'} · sorted by Sales Value desc._")
+            _lines.append("")
+        return _done("\n".join(_lines), _chart(_labs, _vals, f"Top Products — {_lab(months[0], moyr(months[0]))}"))
+
+    # This month vs previous month (latest two months present in data).
+    if "compare" in low and re.search(r"\b(this month|current month|previous month|last month)\b", low) \
+            and "Month_Name" in cols and not months:
+        _qr41 = tools.run_sql(
+            "SELECT DISTINCT Month_Name, substr(Vmiti, 7, 4) AS yr FROM data WHERE Vmiti IS NOT NULL AND Vmiti != ''"
+        )
+        _combos41 = []
+        if getattr(_qr41, "success", False):
+            _seen41 = set()
+            for _r in _qr41.data or []:
+                _canon41 = _BS_MONTHS.get(str(_r.get("Month_Name") or "").lower(),
+                                          (0, str(_r.get("Month_Name") or "")))[1]
+                _k = (_canon41, str(_r.get("yr") or ""))
+                if _k[0] and _k not in _seen41:
+                    _seen41.add(_k); _combos41.append(_k)
+            _combos41.sort(key=lambda t: (t[1], _sr_month_index(t[0])))
+        if len(_combos41) >= 2:
+            (_pc41, _py41), (_cc41, _cy41) = _combos41[-2], _combos41[-1]
+            _ps41 = _sr_summary(tools, _sr_month_where(_pc41, _py41, group))
+            _cs41 = _sr_summary(tools, _sr_month_where(_cc41, _cy41, group))
+            _pl41, _cl41 = _lab(_pc41, _py41), _lab(_cc41, _cy41)
+            _lines41 = [
+                f"**This month vs previous month — {_cl41} vs {_pl41}:**", "",
+                "| Month | Records | Quantity | Sales Value (Rs.) | Days |",
+                "| --- | ---: | ---: | ---: | ---: |",
+                f"| {_md_text_cell(_pl41)} | {_ps41['rows']:,} | {_sr_fmt_qty(_ps41['qty'])} | {_ps41['value']:,.2f} | {_ps41['days']} |",
+                f"| {_md_text_cell(_cl41)} | {_cs41['rows']:,} | {_sr_fmt_qty(_cs41['qty'])} | {_cs41['value']:,.2f} | {_cs41['days']} |",
+                f"| **Difference ({_cl41} − {_pl41})** | {_cs41['rows'] - _ps41['rows']:+,} | "
+                f"{_sr_fmt_qty(_cs41['qty'] - _ps41['qty'])} | {_r2(_cs41['value'] - _ps41['value']):,.2f} | "
+                f"{_cs41['days'] - _ps41['days']:+,} |",
+                f"| **Percentage Difference ({_cl41} vs {_pl41})** | — | — | {_sr_pct_label(_ps41['value'], _cs41['value'])} | — |",
+            ]
+            return _done("\n".join(_lines41), _chart([_pl41, _cl41], [_ps41["value"], _cs41["value"]],
+                                                     f"{_cl41} vs {_pl41}"))
+
+    # Monthly trend across all available months: plain / MoM growth /
+    # quantity-vs-revenue growth / divergence / highest+lowest month.
+    # One grouped query per month (paise) drives table + chart + totals.
+    _trend_hit = bool(re.search(
+        r"all (available )?months|month-over-month|month over month|\bmom\b|every month|for each month|each month|by month|month-wise|month wise",
+        low,
+    )) or bool(re.search(r"\b(highest|lowest|maximum|minimum)\b", low) and "month" in low) \
+        or bool(re.search(r"\bgrowth\b", low) and "month" in low) \
+        or bool(re.search(
+            r"quantity[^.]{0,80}increas[^.]{0,80}(revenue|sales)[^.]{0,40}decreas"
+            r"|(revenue|sales)[^.]{0,80}decreas[^.]{0,80}quantity[^.]{0,40}increas",
+            low,
+        ))
+    if _trend_hit and not months and "Month_Name" in cols:
+        _tqr = tools.run_sql(
+            "SELECT DISTINCT Month_Name, substr(Vmiti, 7, 4) AS yr FROM data "
+            "WHERE Vmiti IS NOT NULL AND Vmiti != ''"
+        )
+        _tcombos = []
+        if getattr(_tqr, "success", False):
+            _tseen = set()
+            for _r in _tqr.data or []:
+                _canon_t = _BS_MONTHS.get(str(_r.get("Month_Name") or "").lower(),
+                                          (0, str(_r.get("Month_Name") or "")))[1]
+                _k = (_canon_t, str(_r.get("yr") or ""))
+                if _k[0] and _k not in _tseen:
+                    _tseen.add(_k); _tcombos.append(_k)
+            _tcombos.sort(key=lambda t: (t[1], _sr_month_index(t[0])))
+        if "financial year" in low and _tcombos:
+            _ly_t, _lmi_t = _tcombos[-1][1], _sr_month_index(_tcombos[-1][0])
+            _fy_t = (int(_ly_t) if _lmi_t >= 4 else int(_ly_t) - 1) if str(_ly_t).isdigit() else None
+            if _fy_t is not None:
+                _tcombos = [t for t in _tcombos
+                            if (int(t[1]) == _fy_t and _sr_month_index(t[0]) >= 4)
+                            or (int(t[1]) == _fy_t + 1 and _sr_month_index(t[0]) <= 3)] \
+                    if all(str(t[1]).isdigit() for t in _tcombos) else _tcombos
+        _titems = []
+        for _canon_t, _yr_t in _tcombos:
+            _s_t = _sr_summary(tools, _sr_month_where(_canon_t, _yr_t, group))
+            _titems.append((_canon_t, _yr_t, _s_t))
+        if not _titems:
+            return _done("No sales records found in this dataset.")
+        _divergence = bool(re.search(
+            r"quantity[^.]{0,80}increas[^.]{0,80}(revenue|sales)[^.]{0,40}decreas"
+            r"|(revenue|sales)[^.]{0,80}decreas[^.]{0,80}quantity[^.]{0,40}increas",
+            low,
+        ))
+        _growth = bool(re.search(r"month-over-month|month over month|\bmom\b|growth", low))
+        _gmom_sentence = ""
+        if _growth and re.search(r"\b(highest|lowest|maximum|minimum)\b", low) and len(_titems) >= 2:
+            _gmoms = []
+            for _i in range(1, len(_titems)):
+                _pv = _titems[_i - 1][2]["value"]; _cv = _titems[_i][2]["value"]
+                if _pv:
+                    _gmoms.append((_lab(_titems[_i][0], _titems[_i][1]), (_cv - _pv) / _pv * 100))
+            if _gmoms and re.search(r"\b(highest|maximum)\b", low):
+                _bl = max(_gmoms, key=lambda t: t[1])
+                _gmom_sentence = f"- Highest sales growth: {_bl[0]} ({_bl[1]:+,.2f}% vs previous month)."
+            elif _gmoms and re.search(r"\b(lowest|minimum)\b", low):
+                _bl = min(_gmoms, key=lambda t: t[1])
+                _gmom_sentence = f"- Lowest sales growth: {_bl[0]} ({_bl[1]:+,.2f}% vs previous month)."
+        _extreme = bool(re.search(r"\b(highest|lowest|maximum|minimum)\b", low)) and "month" in low \
+            and not _divergence and not _growth
+        if _growth and re.search(r"\brank\b", low) and len(_titems) >= 2:
+            _mom_rows = []
+            for _i in range(1, len(_titems)):
+                _pv = _titems[_i - 1][2]["value"]; _cv = _titems[_i][2]["value"]
+                if _pv:
+                    _mom_rows.append((_lab(_titems[_i][0], _titems[_i][1]), _cv, (_cv - _pv) / _pv * 100))
+            _mom_rows.sort(key=lambda t: -t[2])
+            _rlines = ["**Months ranked by sales growth (month-over-month %):**", "",
+                       "| Rank | Month | Sales Value (Rs.) | MoM Growth % |",
+                       "| ---: | --- | ---: | ---: |"]
+            for _ri, (_mlab, _mv, _mp) in enumerate(_mom_rows, 1):
+                _rlines.append(f"| {_ri} | {_md_text_cell(_mlab)} | {_mv:,.2f} | {_mp:+,.2f}% |")
+            return _done("\n".join(_rlines), _chart([r[0] for r in _mom_rows], [r[1] for r in _mom_rows],
+                                                    "Months Ranked by Sales Growth"))
+        if _divergence:
+            _dlines = ["**Months where quantity increased but sales revenue decreased:**", "",
+                       "| Month | Quantity | Qty Change | Sales Value (Rs.) | Revenue Change (Rs.) |",
+                       "| --- | ---: | ---: | ---: | ---: |"]
+            _dlabs2, _dvals2 = [], []
+            for _i in range(1, len(_titems)):
+                _c0, _y0, _s0 = _titems[_i - 1]
+                _c1, _y1, _s1 = _titems[_i]
+                if _s1["qty"] > _s0["qty"] and _s1["value"] < _s0["value"]:
+                    _dlabs2.append(_lab(_c1, _y1)); _dvals2.append(_s1["value"])
+                    _qd = _s1['qty'] - _s0['qty']
+                    _dlines.append(
+                        f"| {_md_text_cell(_lab(_c1, _y1))} | {_sr_fmt_qty(_s1['qty'])} | "
+                        f"{'+' if _qd > 0 else ''}{_sr_fmt_qty(_qd)} | {_s1['value']:,.2f} | "
+                        f"{_r2(_s1['value'] - _s0['value']):,.2f} |"
+                    )
+            if len(_dlabs2) == 0:
+                _dlines.append("_No month shows quantity growth with revenue decline._")
+            _dlines.append(f"_Group: {group or 'all'} · chronological BS order._")
+            return _done("\n".join(_dlines), _chart(_dlabs2, _dvals2, "Quantity Up, Revenue Down Months"))
+        _tlines = ["**Monthly sales trend (all available months):**", ""]
+        if _gmom_sentence:
+            _tlines.append(_gmom_sentence)
+            _tlines.append("")
+        if _extreme:
+            _hi = max(_titems, key=lambda t: t[2]["value"])
+            _lo = min(_titems, key=lambda t: t[2]["value"])
+            _tlines.append(f"- Highest: {_lab(_hi[0], _hi[1])} — Rs. {_hi[2]['value']:,.2f}.")
+            _tlines.append(f"- Lowest: {_lab(_lo[0], _lo[1])} — Rs. {_lo[2]['value']:,.2f}.")
+            _tlines.append("")
+        _show_qty_growth = "quantity" in low and _growth
+        _thead = "| Month | Records | Quantity | Sales Value (Rs.) | Days |"
+        _tsep = "| --- | ---: | ---: | ---: | ---: |"
+        if _growth:
+            _thead += " | Revenue MoM % |"
+            _tsep += " ---: |"
+            if _show_qty_growth:
+                _thead += " Quantity MoM % |"
+                _tsep += " ---: |"
+        _tlines += [_thead, _tsep]
+        _tlabs, _tvals = [], []
+        _trows_t = _tqty_t = 0
+        _tval_t = 0.0
+        for _i, (_canon_t, _yr_t, _s_t) in enumerate(_titems):
+            _tlabs.append(_lab(_canon_t, _yr_t)); _tvals.append(_s_t["value"])
+            _trows_t += _s_t["rows"]; _tqty_t += _s_t["qty"]; _tval_t = _r2(_tval_t + _s_t["value"])
+            _cells_t = [
+                _md_text_cell(_lab(_canon_t, _yr_t)),
+                f"{_s_t['rows']:,}", _sr_fmt_qty(_s_t["qty"]),
+                f"{_s_t['value']:,.2f}", str(_s_t["days"]),
+            ]
+            if _growth:
+                if _i == 0:
+                    _cells_t.append("—")
+                else:
+                    _cells_t.append(_sr_pct_label(_titems[_i - 1][2]["value"], _s_t["value"]))
+                if _show_qty_growth:
+                    _cells_t.append("—" if _i == 0 else _sr_pct_label(_titems[_i - 1][2]["qty"], _s_t["qty"]))
+            _tlines.append("| " + " | ".join(_cells_t) + " |")
+        _ttot_cells = [f"**{_trows_t:,}**", f"**{_sr_fmt_qty(_tqty_t)}**", f"**{_tval_t:,.2f}**", ""]
+        if _growth:
+            _ttot_cells.append("—")
+            if _show_qty_growth:
+                _ttot_cells.append("—")
+        _tlines.append("| **Total** | " + " | ".join(_ttot_cells) + " |")
+        _tlines.append(f"_Group: {group or 'all'} · chronological order · MoM vs previous month in data._")
+        return _done("\n".join(_tlines), _chart(_tlabs, _tvals, "Monthly Sales Revenue"))
+
+    # Top-N sales months (grouped by BS month + year in the data).
+    _topm = re.search(r"\btop\s+(\d{1,3})\b", low)
+    _topw = re.search(r"\btop\s+(one|two|three|four|five|six|seven|eight|nine|ten)\b", low)
+    if (re.search(r"\btop\b", low) or re.search(r"\brank\b", low)) and "month" in low:
+        _words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+                  "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+        top_n = 25 if re.search(r"\ball\b", low) else (
+            int(_topm.group(1)) if _topm else (_words[_topw.group(1)] if _topw else 3))
+        gwhere = f"WHERE Grpdesc = '{str(group).replace(chr(39), chr(39) * 2)}'" if group else ""
+        res = tools.run_sql(
+            "SELECT Month_Name, substr(Vmiti, 7, 4) AS yr, COUNT(*) AS rows_count, "
+            "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise, "
+            "COALESCE(SUM(Qty),0) AS qty, "
+            f"COUNT(DISTINCT Date) AS days FROM data {gwhere} "
+            "GROUP BY Month_Name, yr ORDER BY value_paise DESC LIMIT 25"
+        )
+        rows = (res.data or []) if getattr(res, "success", False) else []
+        rows = rows[:max(1, top_n)]
+        if not rows:
+            return _done("No sales records found in this dataset.")
+        glabel = f" — {group}" if group else ""
+        lines = [f"**Top {len(rows)} sales months{glabel}:**", "",
+                 "| Rank | Month | Records | Quantity | Sales Value (Rs.) | Days |",
+                 "| ---: | --- | ---: | ---: | ---: | ---: |"]
+        labels, values = [], []
+        for i, r in enumerate(rows, 1):
+            lab = f"{r.get('Month_Name') or ''} {r.get('yr') or ''}".strip()
+            labels.append(lab)
+            values.append(int(r.get("value_paise") or 0) / 100)
+            lines.append(
+                f"| {i} | {_md_text_cell(lab)} | {int(r.get('rows_count') or 0)} | "
+                f"{_sr_fmt_qty(float(r.get('qty') or 0))} | {int(r.get('value_paise') or 0) / 100:,.2f} | "
+                f"{int(r.get('days') or 0)} |"
+            )
+        lines.append(f"_Sorted by Sales Value desc · Group: {group or 'all'} · totals from the same dataset._")
+        return _done("\n".join(lines), _chart(labels, values, f"Top {len(rows)} Sales Months{glabel}"))
+
+    # Named BS month(s): single-month summary or comparison.
+    if months:
+        items = []
+        for canon in months:
+            year = moyr(canon)
+            s = _sr_summary(tools, _sr_month_where(canon, year, group))
+            items.append((canon, year, s))
+        glabel = f" — {group}" if group else ""
+        if len(items) == 1:
+            canon, year, s = items[0]
+            lab = f"{canon} {year}".strip() if year else canon
+            if s["rows"] == 0:
+                return _done(f"There are no sales records for {lab} in this dataset.{' Group: ' + group if group else ''}")
+            lines = [
+                f"**{lab} Sales Summary{glabel}**", "",
+                f"Rs. {s['value']:,.2f} — Total sales value (NPR)", "",
+                f"{_sr_fmt_qty(s['qty'])} — Total quantity",
+                f"{s['rows']:,} — Transaction rows",
+                f"{s['days']} — Sales days",
+                f"_Filters: Month_Name = {canon}, Vmiti year {year or 'all'} · Group: {group or 'all'} · "
+                "all figures from the same filtered records._",
+            ]
+            return _done("\n".join(lines), _chart([lab], [s["value"]], f"{lab} Sales{glabel}"))
+        lines = [f"**Sales comparison{glabel}:**", "",
+                 "| Month | Records | Quantity | Sales Value (Rs.) | Days |",
+                 "| --- | ---: | ---: | ---: | ---: |"]
+        labels, values = [], []
+        for canon, year, s in items:
+            lab = f"{canon} {year}".strip() if year else canon
+            labels.append(lab)
+            values.append(s["value"])
+            lines.append(
+                f"| {_md_text_cell(lab)} | {s['rows']:,} | {_sr_fmt_qty(s['qty'])} | "
+                f"{s['value']:,.2f} | {s['days']} |"
+            )
+        # Difference + percentage vs the FIRST month in the comparison
+        # ((later - first) / first * 100), from the same summaries above.
+        base_canon, base_year, base_s = items[0]
+        base_lab = f"{base_canon} {base_year}".strip() if base_year else base_canon
+        for canon, year, s in items[1:]:
+            lab = f"{canon} {year}".strip() if year else canon
+            d_value = _r2(s["value"] - base_s["value"])
+            d_qty = s["qty"] - base_s["qty"]
+            pct = _sr_pct_label(base_s["value"], s["value"])
+            lines.append(
+                f"| **Difference ({lab} − {base_lab})** | {s['rows'] - base_s['rows']:+,} | "
+                f"{_sr_fmt_qty(d_qty)} | {d_value:,.2f} | {s['days'] - base_s['days']:+,} |"
+            )
+            lines.append(
+                f"| **Percentage Difference ({lab} vs {base_lab})** | — | — | "
+                f"{pct} | — |"
+            )
+        _flab = ", ".join(f"{c} {y}".strip() for c, y, _ in items)
+        lines.append(
+            f"_Filters: {_flab} (same FY logic per month) · Group: {group or 'all'} · "
+            "all figures from the same filtered records._"
+        )
+        return _done("\n".join(lines), _chart(labels, values, f"Sales Comparison{glabel}"))
+
+    # Product-group ask without a month ("sales of Anchor Switches").
+    if group:
+        total = _sr_summary(tools, f"Grpdesc = '{str(group).replace(chr(39), chr(39) * 2)}'")
+        res = tools.run_sql(
+            "SELECT Month_Name, substr(Vmiti, 7, 4) AS yr, COUNT(*) AS rows_count, "
+            "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise, "
+            "COALESCE(SUM(Qty),0) AS qty, "
+            "COUNT(DISTINCT Date) AS days FROM data "
+            f"WHERE Grpdesc = '{str(group).replace(chr(39), chr(39) * 2)}' "
+            "GROUP BY Month_Name, yr ORDER BY yr, Month_Name"
+        )
+        rows = (res.data or []) if getattr(res, "success", False) else []
+        # Chronological BS order within each year (Shrawan..Chaitra, Baishakh..Ashadh).
+        rows = sorted(rows, key=lambda r: (
+            str(r.get("yr") or ""),
+            _BS_MONTHS.get(str(r.get("Month_Name") or "").lower(), (99, ""))[0],
+        ))
+        lines = [
+            f"**Sales — {group} (all months in data)**", "",
+            f"Rs. {total['value']:,.2f} — Total sales value (NPR)",
+            f"{_sr_fmt_qty(total['qty'])} — Total quantity",
+            f"{total['rows']:,} — Transaction rows",
+            f"{total['days']} — Sales days", "",
+            "| Month | Records | Quantity | Sales Value (Rs.) | Days |",
+            "| --- | ---: | ---: | ---: | ---: |",
+        ]
+        labels, values = [], []
+        for r in rows:
+            lab = f"{r.get('Month_Name') or ''} {r.get('yr') or ''}".strip()
+            labels.append(lab)
+            values.append(int(r.get("value_paise") or 0) / 100)
+            lines.append(
+                f"| {_md_text_cell(lab)} | {int(r.get('rows_count') or 0):,} | "
+                f"{_sr_fmt_qty(float(r.get('qty') or 0))} | {int(r.get('value_paise') or 0) / 100:,.2f} | "
+                f"{int(r.get('days') or 0)} |"
+            )
+        lines.append(f"_Filters: Grpdesc = {group} · all months in data · totals from the same filtered records._")
+        return _done("\n".join(lines), _chart(labels, values, f"Sales — {group}"))
+
+    # Highest/top product by sales value.
+    if "Pdesc" in cols and re.search(r"\b(highest|top|best)\b", low) and re.search(r"\b(product|item)\b", low):
+        res = tools.run_sql(
+            "SELECT Pdesc, COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise, "
+            "COALESCE(SUM(Qty),0) AS qty, "
+            "COUNT(*) AS rows_count FROM data GROUP BY Pdesc ORDER BY value_paise DESC LIMIT 5"
+        )
+        rows = (res.data or []) if getattr(res, "success", False) else []
+        if not rows:
+            return _done("No sales records found in this dataset.")
+        best = rows[0]
+        lines = [
+            f"**Highest-selling product:** {_md_text_cell(best.get('Pdesc') or '')} — "
+            f"Rs. {int(best.get('value_paise') or 0) / 100:,.2f}.", "",
+            "| Product | Quantity | Sales Value (Rs.) | Rows |",
+            "| --- | ---: | ---: | ---: |",
+        ]
+        labels, values = [], []
+        for r in rows:
+            labels.append(str(r.get("Pdesc") or ""))
+            values.append(int(r.get("value_paise") or 0) / 100)
+            lines.append(
+                f"| {_md_text_cell(r.get('Pdesc') or '')} | {_sr_fmt_qty(float(r.get('qty') or 0))} | "
+                f"{int(r.get('value_paise') or 0) / 100:,.2f} | {int(r.get('rows_count') or 0):,} |"
+            )
+        return _done("\n".join(lines), _chart(labels, values, "Top Products by Sales"))
+    return None
+
+
+async def run_chat_completion(config: CompanyConfig, messages: list[dict], session_id: str, model: str = "") -> dict:
     """Chat entry point with answer cache (see `_chat_cache_key`).
 
     An exact repeated question (same config + same conversation history)
@@ -5087,7 +8772,7 @@ async def run_chat_completion(config: CompanyConfig, messages: list[dict], sessi
     calls (prompt/completion/total + calls + provider/model used,
     including automatic provider switches).
     """
-    key = _chat_cache_key(config, messages)
+    key = _chat_cache_key(config, messages, model=model)
     cached = _chat_cache_get(key)
     if cached is not None:
         return {
@@ -5100,7 +8785,7 @@ async def run_chat_completion(config: CompanyConfig, messages: list[dict], sessi
     usage_ctx = _fresh_usage()
     _usage_token = _USAGE_CTX.set(usage_ctx)
     try:
-        result = await _run_chat_completion_llm(config, messages, session_id)
+        result = await _run_chat_completion_llm(config, messages, session_id, model=model)
     finally:
         _USAGE_CTX.reset(_usage_token)
     if isinstance(result, dict):
@@ -5123,9 +8808,9 @@ async def run_chat_completion(config: CompanyConfig, messages: list[dict], sessi
     return result
 
 
-async def _run_chat_completion_llm(config: CompanyConfig, messages: list[dict], session_id: str) -> dict:
+async def _run_chat_completion_llm(config: CompanyConfig, messages: list[dict], session_id: str, model: str = "") -> dict:
     """Run OpenAI chat completion with function calling (uncached core)."""
-    providers = resolve_openai_providers(config)
+    providers = _apply_model_selection(resolve_openai_providers(config), model)
     effective_openai = providers[0]
     # Auto-switching proxy: same call sites, automatic provider failover
     # + per-call token usage recording (see _FailoverClient).
@@ -5222,6 +8907,15 @@ async def _run_chat_completion_llm(config: CompanyConfig, messages: list[dict], 
     # Non-accounting datasets (sales register etc.): no voucher dashboard
     # routing and no accounting-only tools -- generic prompt + run_sql path.
     accounting_schema = _is_accounting_schema(config.data_profile)
+
+    # ---- ledger ask naming no known ledger: deterministic, no LLM call ----
+    # Bare "ledger" and "ledger of <unknown>" must answer before follow-up
+    # resolution / the LLM loop, which reject them with provider 402s when
+    # the balance is near zero.
+    if accounting_schema and isinstance(tools, DataTools):
+        _no_name_answer = _ledger_no_name_answer(tools, full_messages)
+        if _no_name_answer is not None:
+            return {"answer": _no_name_answer, "messages": full_messages, "charts": [], "kpis": []}
 
     # ---- conversational follow-ups: resolve an elliptical latest message ----
     # Deterministic routes key off the latest message; "Only this month.",
@@ -5593,6 +9287,15 @@ async def _run_chat_completion_llm(config: CompanyConfig, messages: list[dict], 
                     "answer": f"Could not build monthly sales for {_ms_ledger}: {getattr(ms_result, 'error', 'unknown error')}",
                     "messages": full_messages, "charts": [], "kpis": [],
                 }
+
+    # ---- sales-register (non-accounting) deterministic routes ----
+    # Month/group/product sales asks on Month_Name/Vmiti/Pdesc/Grpdesc data
+    # are computed in SQL server-side (the generic LLM path inconsistently
+    # filters these and wrongly reports "no sales records").
+    if not accounting_schema and isinstance(tools, DataTools):
+        sr_result = _sales_register_route(tools, config, full_messages)
+        if sr_result is not None:
+            return sr_result
 
     # ---- server-side intent routing (reliable; never invents dates; nothing hardcoded) ----
     # Universal GlDesc dashboard: detect intent + ledger, run ledger_dashboard ourselves
@@ -6094,7 +9797,28 @@ async def myoms_login(request: LoginRequest, response: Response = None):
     token = issue_session(username)
     if response is not None:
         response.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="lax", secure=SESSION_COOKIE_SECURE, max_age=SESSION_TTL, path="/")
-    return {"success": True, "verified": True, "mode": mode, "token": token}
+    return {"success": True, "verified": True, "mode": mode, "token": token, "username": username}
+
+
+@app.get("/api/me")
+async def api_me(request: Request):
+    """Current signed-in user for the sidebar user card (username + plan).
+
+    Username comes from the verified session token (Bearer or httpOnly
+    cookie) — the same token login issued — so it survives a page refresh.
+    There is no billing/subscription system in this self-hosted app: the
+    plan is the free tier, i.e. chat runs on the providers/models configured
+    server-side in API Settings (their keys never reach the browser).
+    """
+    username = _request_session_username(request)
+    if not username:
+        raise HTTPException(status_code=401, detail="Login required")
+    return {
+        "username": username,
+        "plan": "Free",
+        "is_admin": _is_admin_username(username),
+        "quota": _quota_status(username),
+    }
 
 
 @app.post("/api/logout")
@@ -6218,7 +9942,9 @@ async def test_connection(request: TestConnectionRequest):
         "record_count": result["record_count"],
         "columns": list(profile["columns"].keys()),
         "date_range": profile.get("date_range", {}),
-        "sample_rows": result["records"],
+        # Sample for the connection-test modal only: returning every record
+        # made this response multi-MB on big APIs and slowed the login probe.
+        "sample_rows": result["records"][:25],
         "response_shape": result["response_shape"],
         "final_url": result["final_url"],
     }
@@ -6425,8 +10151,151 @@ async def export_table(request: ExportTableRequest):
     return result.to_dict()
 
 
+@app.get("/api/chat/models")
+async def chat_models(config_id: str = ""):
+    """Selectable chat models for the header model picker (Claude-style).
+
+    Lists only models actually configured on the resolved provider chain
+    for this company (primary + failover providers, regular + strong).
+    Each entry's `id` ("<provider_index>|<model>") is what the chat
+    request sends back as `model`; the server re-validates it against
+    this same list (see `_apply_model_selection`).
+    """
+    config = settings_manager.get_current()
+    if config_id and config_id in settings_manager.configs:
+        config = settings_manager.configs[config_id]
+    providers = resolve_openai_providers(config)
+    entries = _model_entries(providers)
+    default_id = next((e["id"] for e in entries if e.get("is_default")), entries[0]["id"] if entries else "")
+    return {
+        "models": entries,
+        "default_model": default_id,
+        "provider_count": len(providers),
+        "auto_switch": bool(getattr(config.openai, "auto_switch", True)),
+    }
+
+
+class QuotaDecisionRequest(BaseModel):
+    username: str = ""
+    request_id: str = ""
+    extra_questions: int = 0
+
+
+class QuotaLimitRequest(BaseModel):
+    # Empty username = global daily limit for everyone; a username sets
+    # that user's own daily limit. 0 = unlimited.
+    username: str = ""
+    limit: int = 15
+
+
+def _quota_actor(http_request: Optional[Request]) -> str:
+    return _request_session_username(http_request) if http_request is not None else ""
+
+
+def _require_admin(http_request: Optional[Request]) -> str:
+    actor = _quota_actor(http_request)
+    if not actor:
+        raise HTTPException(status_code=401, detail="Login required")
+    if not _is_admin_username(actor):
+        raise HTTPException(status_code=403, detail="Administration permission required")
+    return actor
+
+
+@app.get("/api/quota/status")
+async def quota_status(http_request: Request, username: str = ""):
+    """Daily quota for the signed-in user (admins may query anyone)."""
+    actor = _quota_actor(http_request)
+    if not actor:
+        raise HTTPException(status_code=401, detail="Login required")
+    target = (username or "").strip() or actor
+    if target != actor and not _is_admin_username(actor):
+        raise HTTPException(status_code=403, detail="Administration permission required")
+    return {"quota": _quota_status(target), "is_admin": _is_admin_username(actor)}
+
+
+@app.post("/api/quota/request")
+async def quota_request(http_request: Request):
+    """Ask administration for more questions today (idempotent while pending)."""
+    actor = _quota_actor(http_request)
+    if not actor:
+        raise HTTPException(status_code=401, detail="Login required")
+    if _is_admin_username(actor):
+        return {"success": True, "request": None, "quota": _quota_status(actor),
+                "message": "Administrators are not subject to the daily limit."}
+    req = _quota_create_request(actor)
+    return {"success": True, "request": dict(req), "quota": _quota_status(actor)}
+
+
+@app.get("/api/quota/requests")
+async def quota_requests(http_request: Request, status: str = ""):
+    """Administration only: permission requests, newest first."""
+    _require_admin(http_request)
+    out = []
+    for req in reversed(_quota_requests):
+        if status and req.get("status") != status:
+            continue
+        item = dict(req)
+        item["quota"] = _quota_status(req.get("username") or "", on_date=req.get("date") or None)
+        out.append(item)
+    return {"requests": out, "global_limit": _quota_global_limit,
+            "user_limits": dict(_quota_user_limits)}
+
+
+@app.post("/api/quota/approve")
+async def quota_approve(body: QuotaDecisionRequest, http_request: Request):
+    """Administration only: grant extra questions for today. Without an
+    explicit `extra_questions`, grants one full extra daily allowance."""
+    actor = _require_admin(http_request)
+    target = (body.username or "").strip()
+    rid = (body.request_id or "").strip()
+    if not target and not rid:
+        raise HTTPException(status_code=400, detail="username or request_id is required")
+    if rid and _quota_find_request(request_id=rid) is None:
+        raise HTTPException(status_code=404, detail="Request not found")
+    req, status = _quota_approve(
+        target, actor,
+        extra_questions=int(body.extra_questions or 0),
+        request_id=rid,
+    )
+    return {"success": True, "request": dict(req), "quota": status}
+
+
+@app.post("/api/quota/reject")
+async def quota_reject(body: QuotaDecisionRequest, http_request: Request):
+    """Administration only: reject a pending permission request."""
+    actor = _require_admin(http_request)
+    req = _quota_reject((body.username or "").strip(), actor,
+                         request_id=(body.request_id or "").strip())
+    if req is None:
+        raise HTTPException(status_code=404, detail="No pending request found")
+    return {"success": True, "request": dict(req),
+            "quota": _quota_status(req.get("username") or "")}
+
+
+@app.post("/api/quota/limit")
+async def quota_set_limit(body: QuotaLimitRequest, http_request: Request):
+    """Administration only: set the global daily limit (no username) or one
+    user's daily limit. 0 means unlimited."""
+    global _quota_global_limit
+    _require_admin(http_request)
+    limit = int(body.limit)
+    if limit < 0:
+        raise HTTPException(status_code=400, detail="limit must be >= 0")
+    target = (body.username or "").strip()
+    if target:
+        _quota_user_limits[target] = limit
+    else:
+        _quota_global_limit = limit
+    return {
+        "success": True,
+        "global_limit": _quota_global_limit,
+        "user_limits": dict(_quota_user_limits),
+        "quota": _quota_status(target) if target else None,
+    }
+
+
 @app.post("/api/chat")
-async def chat(request: ChatMessage):
+async def chat(request: ChatMessage, http_request: Request = None):
     """Process a chat message."""
     config = settings_manager.get_current()
     if request.config_id and request.config_id in settings_manager.configs:
@@ -6434,6 +10303,21 @@ async def chat(request: ChatMessage):
 
     if config.id not in data_tools:
         return {"error": "Data not loaded for this configuration. Please refresh."}
+
+    # Daily question quota (signed-in browser users only; direct/internal
+    # calls without a session username are not counted). Checked BEFORE
+    # the message joins the session so a refused question never pollutes
+    # conversation context; consumed only on a successful answer below.
+    _quota_user = _quota_actor(http_request)
+    _quota_before = _quota_status(_quota_user) if _quota_user else None
+    if _quota_before and _quota_before["exhausted"]:
+        return {
+            "error": (f"Daily question limit reached ({_quota_before['effective_limit']} questions today). "
+                      "Please request permission from administration to continue."),
+            "quota_exhausted": True,
+            "quota": _quota_before,
+            "session_id": request.session_id or "",
+        }
 
     # Get or create session (keyed per API id so sessions never cross APIs)
     session_id = request.session_id or str(uuid.uuid4())
@@ -6474,11 +10358,15 @@ async def chat(request: ChatMessage):
     # Run chat completion
     import time as _time
     _started = _time.monotonic()
-    result = await run_chat_completion(config, messages, session_id)
+    result = await run_chat_completion(config, messages, session_id, model=request.model)
     _elapsed_ms = int((_time.monotonic() - _started) * 1000)
 
     if "error" in result:
-        return {"error": result["error"], "session_id": session_id}
+        return {"error": result["error"], "session_id": session_id,
+                "quota": _quota_status(_quota_user) if _quota_user else None}
+
+    # Successful answer -> count this question against today's quota.
+    _quota_after = _quota_consume(_quota_user) if _quota_user else None
 
     # Add assistant response
     chat_sessions[session_key].append({"role": "assistant", "content": result["answer"]})
@@ -6496,6 +10384,7 @@ async def chat(request: ChatMessage):
         # Tokens this prompt consumed + provider/model that served it
         # (automatic provider switch included). Shown under the answer.
         "usage": result.get("usage"),
+        "quota": _quota_after,
     }
 
 
@@ -6524,6 +10413,20 @@ async def transcribe_audio(file: UploadFile):
     except Exception:
         # Do not surface provider error text (may contain request/key details).
         return {"success": False, "error": "Transcription failed. Browser speech service network error + no server transcription available."}
+
+
+@app.post("/api/chat/cache/clear")
+async def clear_chat_cache(config_id: str = ""):
+    """Clear cached chat answers for a config (sidebar 'Clear cache' button).
+
+    Clearing the answer cache makes the next identical question recompute
+    from the loaded data instead of returning the stored answer. The data
+    itself is reloaded separately via /api/config/refresh.
+    """
+    if not config_id:
+        config_id = settings_manager.get_current().id
+    _chat_cache_clear(config_id or None)
+    return {"success": True, "config_id": config_id}
 
 
 @app.post("/api/chat/new")
@@ -6577,6 +10480,409 @@ async def get_chat_history(session_id: str, config_id: str = ""):
     return {"messages": chat_sessions.get(_session_key(config.id, session_id), [])}
 
 
+def _dashboard_top8_other(pairs: list[tuple[str, int]]) -> tuple[list[str], list[float]]:
+    """Pie labels/values from [(label, paise)] desc: top 8 + 'Other' bucket."""
+    pairs = [(str(lab), int(p)) for lab, p in pairs if int(p) > 0]
+    if len(pairs) > 8:
+        pairs = pairs[:8] + [("Other", sum(p for _, p in pairs[8:]))]
+    return [lab for lab, _ in pairs], [_r2(p / 100) for _, p in pairs]
+
+
+def _build_dashboard(tools: "DataTools", config: CompanyConfig) -> dict:
+    """All-data dashboard for the loaded API dataset: KPIs + pie/bar charts
+    + tables, computed server-side from the same rows the chat uses
+    (paise-safe SQL aggregates; nothing invented). Sales-register data gets
+    category/monthly/product analytics; accounting data gets category
+    movement, monthly debit-vs-credit and top-ledger analytics."""
+    profile = config.data_profile or {}
+    cols = set((profile.get("columns") or {}).keys())
+    cols_lower = {str(c).lower() for c in cols}
+    record_count = int(config.record_count or 0)
+    out: dict = {
+        "schema": "generic", "kpis": [], "charts": [], "tables": [],
+        "note": "", "record_count": record_count,
+    }
+    if not record_count:
+        return out
+
+    def _rows(sql: str) -> list[dict]:
+        res = tools.run_sql(sql)
+        return (res.data or []) if getattr(res, "success", False) else []
+
+    # ---------------- sales register (Month_Name/Value/Pdesc) ----------------
+    if {"month_name", "value", "pdesc"} <= cols_lower:
+        out["schema"] = "sales_register"
+        tot = _sr_summary(tools, "1=1")
+        total_paise = int(round(tot["value"] * 100))
+        _prod_col = "Pshortname" if "Pshortname" in cols else "Pdesc"
+        _month_expr = "Month_Name || '|' || substr(Vmiti, 7, 4)" if "Vmiti" in cols else "Month_Name"
+        _cnt = _rows(
+            f"SELECT COUNT(DISTINCT {_prod_col}) AS products, "
+            f"COUNT(DISTINCT {_month_expr}) AS months FROM data"
+        )
+        _cnt0 = _cnt[0] if _cnt else {}
+        _cat_count = len(_sr_category_paise_all(tools)) if "Grpdesc" in cols else 0
+        out["kpis"] = [
+            {"label": "Total Sales Value (Rs.)", "value": f"{tot['value']:,.2f}"},
+            {"label": "Total Quantity Sold", "value": _sr_fmt_qty(tot["qty"])},
+            {"label": "Records", "value": f"{tot['rows']:,}"},
+            {"label": "Products", "value": f"{int(_cnt0.get('products') or 0):,}"},
+            {"label": "Categories", "value": f"{_cat_count:,}"},
+            {"label": "Months in Data", "value": f"{int(_cnt0.get('months') or 0):,}"},
+        ]
+
+        # Category totals (all rows; blank group bucketed explicitly).
+        cat_rows = _rows(
+            "SELECT COALESCE(NULLIF(Grpdesc, ''), '(No category)') AS grp, COUNT(*) AS rows_count, "
+            "COALESCE(SUM(Qty),0) AS qty, COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise "
+            "FROM data GROUP BY grp ORDER BY value_paise DESC"
+        ) if "Grpdesc" in cols else []
+        cat_pairs = [(str(r.get("grp") or "(No category)"), int(r.get("value_paise") or 0)) for r in cat_rows]
+        if cat_pairs:
+            labels, values = _dashboard_top8_other(cat_pairs)
+            out["charts"].append({
+                "type": "pie", "title": "Sales by Category",
+                "labels": labels,
+                "series": [{"name": "Sales Amount (Rs.)", "data": values}],
+            })
+            out["tables"].append({
+                "title": "Category-wise Sales",
+                "columns": ["Category", "Records", "Quantity", "Sales Amount (Rs.)", "Share (%)"],
+                "rows": [[
+                    str(r.get("grp") or "(No category)"),
+                    f"{int(r.get('rows_count') or 0):,}",
+                    _sr_fmt_qty(float(r.get("qty") or 0)),
+                    f"{int(r.get('value_paise') or 0) / 100:,.2f}",
+                    f"{(int(r.get('value_paise') or 0) / total_paise * 100) if total_paise else 0.0:.2f}%",
+                ] for r in cat_rows],
+            })
+
+        # Monthly trend (BS chronological) + table.
+        mon_rows = _rows(
+            "SELECT Month_Name, substr(Vmiti, 7, 4) AS yr, COUNT(*) AS rows_count, "
+            "COALESCE(SUM(Qty),0) AS qty, COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise, "
+            "COUNT(DISTINCT Date) AS days FROM data GROUP BY Month_Name, yr"
+        )
+        mon_items = []
+        for r in mon_rows:
+            canon = _BS_MONTHS.get(str(r.get("Month_Name") or "").lower(),
+                                   (0, str(r.get("Month_Name") or "")))[1]
+            mon_items.append((canon, str(r.get("yr") or ""), r))
+        mon_items.sort(key=lambda t: (t[1], _sr_month_index(t[0])))
+        if mon_items:
+            out["charts"].append({
+                "type": "bar", "title": "Monthly Sales Trend",
+                "labels": [f"{c} {y}".strip() for c, y, _ in mon_items],
+                "series": [{"name": "Sales Amount (Rs.)",
+                            "data": [_r2(int(r.get("value_paise") or 0) / 100) for _, _, r in mon_items]}],
+            })
+            out["tables"].append({
+                "title": "Month-wise Sales",
+                "columns": ["Month", "Records", "Quantity", "Sales Amount (Rs.)", "Days"],
+                "rows": [[
+                    f"{c} {y}".strip(), f"{int(r.get('rows_count') or 0):,}",
+                    _sr_fmt_qty(float(r.get("qty") or 0)),
+                    f"{int(r.get('value_paise') or 0) / 100:,.2f}", str(int(r.get("days") or 0)),
+                ] for c, y, r in mon_items],
+            })
+
+        # Top 10 products by revenue (unique code) chart + table.
+        code_sel = "Pshortname AS code, MIN(Pdesc) AS prod, " if "Pshortname" in cols else "'—' AS code, Pdesc AS prod, "
+        gcols = "Pshortname" if "Pshortname" in cols else "Pdesc"
+        prod_rows = [r for r in _rows(
+            f"SELECT {code_sel}COALESCE(SUM(Qty),0) AS qty, "
+            "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise "
+            f"FROM data GROUP BY {gcols} ORDER BY value_paise DESC LIMIT 25"
+        ) if int(r.get("value_paise") or 0) > 0][:10]
+        if prod_rows:
+            out["charts"].append({
+                "type": "bar", "title": "Top 10 Products by Sales Amount",
+                "labels": [str(r.get("prod") or "") for r in prod_rows],
+                "series": [{"name": "Sales Amount (Rs.)",
+                            "data": [_r2(int(r.get("value_paise") or 0) / 100) for r in prod_rows]}],
+            })
+            out["tables"].append({
+                "title": "Top 10 Products by Sales Revenue",
+                "columns": ["Rank", "Product Code", "Product Name", "Quantity Sold",
+                            "Sales Amount (Rs.)", "Share of Total (%)"],
+                "rows": [[
+                    str(i), str(r.get("code") or "—"), str(r.get("prod") or ""),
+                    _sr_fmt_qty(float(r.get("qty") or 0)),
+                    f"{int(r.get('value_paise') or 0) / 100:,.2f}",
+                    _sr_pct_fmt((int(r.get("value_paise") or 0) / total_paise * 100) if total_paise else 0.0),
+                ] for i, r in enumerate(prod_rows, 1)],
+            })
+
+        # Latest recorded rows (actual API records, newest first).
+        _date_sel = "Date" if "Date" in cols else "'' AS Date"
+        _code_r = "Pshortname AS code" if "Pshortname" in cols else "'' AS code"
+        _grp_r = "Grpdesc AS grp" if "Grpdesc" in cols else "'' AS grp"
+        _qty_r = "COALESCE(Qty,0) AS qty" if "Qty" in cols else "0 AS qty"
+        _order_r = ("ORDER BY substr(Date,7,4) || substr(Date,4,2) || substr(Date,1,2) DESC, rowid DESC"
+                    if "Date" in cols else "ORDER BY rowid DESC")
+        rec_rows = _rows(
+            f"SELECT {_date_sel}, Month_Name, {_code_r}, Pdesc AS prod, {_grp_r}, {_qty_r}, "
+            f"COALESCE(Value,0) AS val FROM data {_order_r} LIMIT 25"
+        )
+        if rec_rows:
+            out["tables"].append({
+                "title": "Latest Records",
+                "columns": ["Date", "Month", "Product Code", "Product", "Category",
+                            "Quantity", "Sales Amount (Rs.)"],
+                "rows": [[
+                    str(r.get("Date") or ""), str(r.get("Month_Name") or ""),
+                    str(r.get("code") or "—"), str(r.get("prod") or ""), str(r.get("grp") or ""),
+                    _sr_fmt_qty(float(r.get("qty") or 0)),
+                    f"{_r2(float(r.get('val') or 0)):,.2f}",
+                ] for r in rec_rows],
+            })
+        return out
+
+    # ---------------- accounting (GlDesc + Dr/Cr) ----------------
+    if {"gldesc", "localdramt", "localcramt"} <= cols_lower:
+        out["schema"] = "accounting"
+        totals = _rows(
+            "SELECT COUNT(*) AS rows_count, "
+            "COALESCE(SUM(CAST(ROUND(LocalDrAmt*100) AS INTEGER)),0) AS dr_paise, "
+            "COALESCE(SUM(CAST(ROUND(LocalCrAmt*100) AS INTEGER)),0) AS cr_paise, "
+            "COUNT(DISTINCT GlDesc) AS ledgers FROM data"
+        )
+        t0 = totals[0] if totals else {}
+        dr_p, cr_p = int(t0.get("dr_paise") or 0), int(t0.get("cr_paise") or 0)
+        net_p = dr_p - cr_p
+        dr_range = config.date_range or {}
+        out["kpis"] = [
+            {"label": "Total Debit (Rs.)", "value": f"{dr_p / 100:,.2f}"},
+            {"label": "Total Credit (Rs.)", "value": f"{cr_p / 100:,.2f}"},
+            {"label": "Net (Debit − Credit)", "value": f"{abs(net_p) / 100:,.2f} {'Dr' if net_p >= 0 else 'Cr'}"},
+            {"label": "Records", "value": f"{int(t0.get('rows_count') or 0):,}"},
+            {"label": "Ledgers", "value": f"{int(t0.get('ledgers') or 0):,}"},
+            {"label": "Date Range", "value": f"{dr_range.get('min') or '—'} to {dr_range.get('max') or '—'}"},
+        ]
+
+        undated = _rows("SELECT COUNT(*) AS n FROM data WHERE VDate_iso IS NULL")
+        n_undated = int(undated[0].get("n") or 0) if undated else 0
+        if n_undated:
+            out["note"] = f"Monthly chart excludes {n_undated:,} undated entr{'y' if n_undated == 1 else 'ies'}."
+
+        # Category movement pie (Dr+Cr volume per Catagory).
+        cat_rows = _rows(
+            "SELECT COALESCE(NULLIF(Catagory, ''), '(No category)') AS cat, COUNT(*) AS rows_count, "
+            "COALESCE(SUM(CAST(ROUND(LocalDrAmt*100) AS INTEGER)),0) AS dr_paise, "
+            "COALESCE(SUM(CAST(ROUND(LocalCrAmt*100) AS INTEGER)),0) AS cr_paise "
+            "FROM data GROUP BY cat ORDER BY (dr_paise + cr_paise) DESC"
+        )
+        if cat_rows:
+            labels, values = _dashboard_top8_other(
+                [(str(r.get("cat") or "(No category)"),
+                  int(r.get("dr_paise") or 0) + int(r.get("cr_paise") or 0)) for r in cat_rows])
+            out["charts"].append({
+                "type": "pie", "title": "Transaction Volume by Category",
+                "labels": labels,
+                "series": [{"name": "Debit + Credit (Rs.)", "data": values}],
+            })
+            out["tables"].append({
+                "title": "Category-wise Totals",
+                "columns": ["Category", "Records", "Debit (Rs.)", "Credit (Rs.)", "Net (Rs.)"],
+                "rows": [[
+                    str(r.get("cat") or "(No category)"), f"{int(r.get('rows_count') or 0):,}",
+                    f"{int(r.get('dr_paise') or 0) / 100:,.2f}", f"{int(r.get('cr_paise') or 0) / 100:,.2f}",
+                    f"{(int(r.get('dr_paise') or 0) - int(r.get('cr_paise') or 0)) / 100:,.2f}",
+                ] for r in cat_rows],
+            })
+
+        # Monthly debit vs credit bar + table (dated rows only).
+        mon_rows = _rows(
+            "SELECT substr(VDate_iso, 1, 7) AS mon, COUNT(*) AS rows_count, "
+            "COALESCE(SUM(CAST(ROUND(LocalDrAmt*100) AS INTEGER)),0) AS dr_paise, "
+            "COALESCE(SUM(CAST(ROUND(LocalCrAmt*100) AS INTEGER)),0) AS cr_paise "
+            "FROM data WHERE VDate_iso IS NOT NULL GROUP BY mon ORDER BY mon"
+        )
+        if mon_rows:
+            out["charts"].append({
+                "type": "bar", "title": "Monthly Debit vs Credit",
+                "labels": [str(r.get("mon") or "") for r in mon_rows],
+                "series": [
+                    {"name": "Debit (Rs.)", "data": [_r2(int(r.get("dr_paise") or 0) / 100) for r in mon_rows]},
+                    {"name": "Credit (Rs.)", "data": [_r2(int(r.get("cr_paise") or 0) / 100) for r in mon_rows]},
+                ],
+            })
+            out["tables"].append({
+                "title": "Month-wise Movement",
+                "columns": ["Month", "Records", "Debit (Rs.)", "Credit (Rs.)", "Net (Rs.)"],
+                "rows": [[
+                    str(r.get("mon") or ""), f"{int(r.get('rows_count') or 0):,}",
+                    f"{int(r.get('dr_paise') or 0) / 100:,.2f}", f"{int(r.get('cr_paise') or 0) / 100:,.2f}",
+                    f"{(int(r.get('dr_paise') or 0) - int(r.get('cr_paise') or 0)) / 100:,.2f}",
+                ] for r in mon_rows],
+            })
+
+        # Top 10 ledgers by closing balance (net Dr−Cr) chart + table.
+        led_rows = _rows(
+            "SELECT GlDesc AS ledger, "
+            "COALESCE(SUM(CAST(ROUND(LocalDrAmt*100) AS INTEGER)),0) AS dr_paise, "
+            "COALESCE(SUM(CAST(ROUND(LocalCrAmt*100) AS INTEGER)),0) AS cr_paise "
+            "FROM data GROUP BY GlDesc ORDER BY (dr_paise - cr_paise) DESC LIMIT 10"
+        )
+        led_rows = [r for r in led_rows if str(r.get("ledger") or "").strip()]
+        if led_rows:
+            out["charts"].append({
+                "type": "bar", "title": "Top 10 Ledgers by Closing Balance",
+                "labels": [str(r.get("ledger") or "") for r in led_rows],
+                "series": [{"name": "Closing Balance (Rs.)",
+                            "data": [_r2((int(r.get("dr_paise") or 0) - int(r.get("cr_paise") or 0)) / 100)
+                                     for r in led_rows]}],
+            })
+            out["tables"].append({
+                "title": "Top 10 Ledgers by Closing Balance",
+                "columns": ["Rank", "Ledger", "Debit (Rs.)", "Credit (Rs.)", "Closing Balance (Rs.)"],
+                "rows": [[
+                    str(i), str(r.get("ledger") or ""),
+                    f"{int(r.get('dr_paise') or 0) / 100:,.2f}", f"{int(r.get('cr_paise') or 0) / 100:,.2f}",
+                    f"{(int(r.get('dr_paise') or 0) - int(r.get('cr_paise') or 0)) / 100:,.2f}",
+                ] for i, r in enumerate(led_rows, 1)],
+            })
+
+        # Latest recorded rows (actual API records, newest first).
+        rec_rows = _rows(
+            "SELECT VDate_iso AS d, GlDesc AS ledger, GrpDesc AS grp, Catagory AS cat, "
+            "Source AS src, COALESCE(LocalDrAmt,0) AS dr, COALESCE(LocalCrAmt,0) AS cr "
+            "FROM data ORDER BY VDate_iso DESC, rowid DESC LIMIT 25"
+        )
+        if rec_rows:
+            out["tables"].append({
+                "title": "Latest Records",
+                "columns": ["Date", "Ledger", "Group", "Category", "Source",
+                            "Debit (Rs.)", "Credit (Rs.)"],
+                "rows": [[
+                    str(r.get("d") or ""), str(r.get("ledger") or ""), str(r.get("grp") or ""),
+                    str(r.get("cat") or ""), str(r.get("src") or ""),
+                    f"{_r2(float(r.get('dr') or 0)):,.2f}", f"{_r2(float(r.get('cr') or 0)):,.2f}",
+                ] for r in rec_rows],
+            })
+        return out
+
+    # Generic schema (neither sales-register nor accounting): dashboard shows
+    # whatever columns the loaded API actually has — record KPIs, a bar chart
+    # of record counts by the first text column, and sample records with all
+    # API columns. Internal *_iso helper columns are not shown.
+    def _q(col: str) -> str:
+        return '"' + str(col).replace('"', '""') + '"'
+
+    sample = _rows("SELECT * FROM data LIMIT 1")
+    sample_cols = [c for c in (sample[0].keys() if sample else [])
+                   if not str(c).endswith("_iso")
+                   and str(c) not in ("net_amount", "is_opening", "year", "month", "week", "day")]
+    group_col = ""
+    if sample:
+        for c in sample_cols:
+            if isinstance(sample[0].get(c), str) and str(sample[0].get(c)).strip():
+                group_col = c
+                break
+    out["kpis"] = [{"label": "Records", "value": f"{record_count:,}"}]
+    if group_col:
+        distinct = _rows(f"SELECT COUNT(DISTINCT {_q(group_col)}) AS n FROM data")
+        if distinct:
+            out["kpis"].append({
+                "label": f"{group_col} Values",
+                "value": f"{int(distinct[0].get('n') or 0):,}",
+            })
+        grp_rows = _rows(
+            f"SELECT COALESCE(NULLIF({_q(group_col)}, ''), '(blank)') AS grp, "
+            f"COUNT(*) AS n FROM data GROUP BY grp ORDER BY n DESC LIMIT 9"
+        )
+        if grp_rows:
+            out["charts"].append({
+                "type": "bar", "title": f"Records by {group_col}",
+                "labels": [str(r.get("grp") or "(blank)") for r in grp_rows],
+                "series": [{"name": "Records", "data": [float(r.get("n") or 0) for r in grp_rows]}],
+            })
+    rec_rows = _rows("SELECT * FROM data LIMIT 25")
+    if rec_rows and sample_cols:
+        out["tables"].append({
+            "title": "Latest Records",
+            "columns": [str(c) for c in sample_cols],
+            "rows": [[
+                "" if r.get(c) is None else str(r.get(c)) for c in sample_cols
+            ] for r in rec_rows],
+        })
+    return out
+
+
+def _sr_category_paise_all(tools: "DataTools") -> dict:
+    """{Grpdesc: paise} over ALL data (dashboard category count)."""
+    res = tools.run_sql(
+        "SELECT COALESCE(NULLIF(Grpdesc, ''), '(No category)') AS grp, "
+        "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise FROM data GROUP BY grp"
+    )
+    out: dict[str, int] = {}
+    if getattr(res, "success", False):
+        for r in res.data or []:
+            out[str(r.get("grp") or "(No category)")] = int(r.get("value_paise") or 0)
+    return out
+
+
+@app.get("/api/data/dashboard")
+async def get_data_dashboard(config_id: str = ""):
+    """All-data dashboard for the Dashboard screen: KPIs + pie/bar charts +
+    tables computed from the loaded API dataset (see `_build_dashboard`)."""
+    if not config_id:
+        config = settings_manager.get_current()
+        config_id = config.id
+    else:
+        config = settings_manager.configs.get(config_id)
+    if not config:
+        return {"error": "Configuration not found"}
+    if config_id not in data_tools:
+        return {"error": "Data not loaded"}
+    result = _build_dashboard(data_tools[config_id], config)
+    result["company_name"] = (config.name or "").strip() or company_from_domain(config.api.base_url)
+    # Dashboard detail tables below already show this data; keep chart cards
+    # compact (title + chart only) instead of duplicating a table inside each.
+    for _chart in result.get("charts") or []:
+        _chart["show_table"] = False
+    return result
+
+
+@app.get("/api/data/dashboard/records")
+async def get_data_dashboard_records(config_id: str = ""):
+    """Pura API data for the Dashboard's All Records table: every loaded
+    record, all API columns (internal *_iso helper columns excluded).
+    Loaded lazily when the Dashboard opens — never on the login path."""
+    if not config_id:
+        config = settings_manager.get_current()
+        config_id = config.id
+    else:
+        config = settings_manager.configs.get(config_id)
+    if not config:
+        return {"error": "Configuration not found"}
+    if config_id not in data_tools:
+        return {"error": "Data not loaded"}
+    tools = data_tools[config_id]
+
+    def _rows(sql: str) -> list[dict]:
+        res = tools.run_sql(sql)
+        return (res.data or []) if getattr(res, "success", False) else []
+
+    _derived = {"net_amount", "is_opening", "year", "month", "week", "day"}
+    sample = _rows("SELECT * FROM data LIMIT 1")
+    base_columns = [str(c) for c in (sample[0].keys() if sample else [])
+                    if not str(c).endswith("_iso") and str(c) not in _derived]
+    rows = _rows("SELECT * FROM data")
+    # Drop columns empty/zero in every row (internal canonical columns injected
+    # for other schemas, e.g. GlDesc on sales-register data): they only add
+    # empty columns, never API data.
+    columns = [c for c in base_columns
+               if any(str(r.get(c) or "") not in ("", "0", "0.0") for r in rows)]
+    return {
+        "columns": columns,
+        "rows": [[
+            "" if r.get(c) is None else str(r.get(c)) for c in columns
+        ] for r in rows],
+        "record_count": len(rows),
+    }
+
+
 @app.get("/api/data/summary")
 async def get_data_summary(config_id: str = ""):
     """Get data summary for welcome screen."""
@@ -6623,7 +10929,56 @@ async def get_data_summary(config_id: str = ""):
 
 
 def generate_suggested_questions(config: CompanyConfig, profile: dict) -> list[str]:
-    """Generate contextual suggested questions based on actual data."""
+    """API-specific suggested questions based on actual data.
+
+    Finance (accounting) APIs get finance asks (ledger/outstanding/trial
+    balance); sales-register APIs get sales asks (monthly/category/product
+    sales) and never finance ones; anything else gets generic data asks.
+    Kind comes from the registry entry matching the config's API URL path,
+    falling back to the loaded schema (same branches as `_build_dashboard`).
+    """
+    profile = profile or {}
+    cols_lower = {str(c).lower() for c in (profile.get("columns") or {})}
+    top_values = profile.get("top_values") or {}
+
+    def _top(col: str) -> str:
+        for key, values in top_values.items():
+            if str(key).lower() == col.lower() and values:
+                name = values[0][0] if isinstance(values[0], (list, tuple)) else values[0]
+                if str(name or "").strip():
+                    return str(name).strip()
+        return ""
+
+    kind = ""
+    cfg_path = urlsplit(config.api.base_url or "").path.rstrip("/").lower()
+    if cfg_path:
+        for entry in API_REGISTRY:
+            epath = urlsplit(entry.get("url") or "").path.rstrip("/").lower()
+            if entry.get("kind") == "data" and epath and (cfg_path == epath or cfg_path.endswith(epath)):
+                kind = entry.get("category") or ""
+                break
+    if kind not in ("finance", "sales"):
+        if {"month_name", "value", "pdesc"} <= cols_lower:
+            kind = "sales"
+        elif _top("GlDesc") and ({"localdramt", "localcramt"} & cols_lower):
+            kind = "finance"
+        else:
+            kind = "generic"
+
+    if kind == "sales":
+        questions = ["Monthly sales trend chart", "Month-wise total sales", "Category-wise sales"]
+        product = _top("Pdesc")
+        if product:
+            questions.append(f"Total sales of {product}")
+        category = _top("Grpdesc")
+        if category:
+            questions.append(f"Total sales in {category} category")
+        questions.append("Top 10 products by sales amount")
+        return questions
+
+    if kind == "generic":
+        return ["Show an overview of this data", "Show top 10 records"]
+
     questions = []
 
     # Top parties by balance
