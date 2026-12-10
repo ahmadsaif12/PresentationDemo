@@ -30,16 +30,11 @@ def detect_column_type(values: list[Any]) -> str:
     if numeric_count / len(non_null[:100]) > 0.8:
         return 'number'
 
-    # Try date (dd/mm/yyyy or similar)
-    date_patterns = [
-        r'^\d{2}/\d{2}/\d{4}$',  # dd/mm/yyyy
-        r'^\d{4}-\d{2}-\d{2}$',  # yyyy-mm-dd
-        r'^\d{2}-\d{2}-\d{4}$',  # dd-mm-yyyy
-    ]
+    # Try date: reuse parse_date so every accepted format counts here too
+    # (dd/mm/yyyy, yyyy-mm-dd, ISO datetimes like 2025-07-16T00:00:00, ...).
     date_count = 0
     for v in non_null[:100]:
-        s = str(v).strip()
-        if any(re.match(p, s) for p in date_patterns):
+        if parse_date(v) is not None:
             date_count += 1
 
     if date_count / len(non_null[:100]) > 0.8:
@@ -75,40 +70,145 @@ def parse_amount(value: Any) -> float:
 
 
 def parse_date(value: Any) -> str | None:
-    """Parse date string to ISO format (YYYY-MM-DD)."""
+    """Parse date string to ISO format (YYYY-MM-DD).
+
+    Accepts yyyy-mm-dd, dd/mm/yyyy and dd-mm-yyyy (1-2 digit day/month) and
+    ISO datetimes such as "2025-07-16T00:00:00" / "2025-07-16 12:30:00"
+    (the AccountTransaction API format -- anchored full-string matching used
+    to reject every one of those rows, leaving VDate_iso NULL everywhere).
+    """
     if value is None:
         return None
     s = str(value).strip()
     if not s:
         return None
 
-    candidate = None
-    # Try dd/mm/yyyy
-    match = re.match(r'^(\d{2})[/-](\d{2})[/-](\d{4})$', s)
+    year = month = day = None
+    match = re.match(r'^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ].*)?$', s)
     if match:
-        d, m, y = match.groups()
-        candidate = f"{y}-{m}-{d}"
+        year, month, day = (int(g) for g in match.groups())
     else:
-        # Try yyyy-mm-dd
-        match = re.match(r'^(\d{4})-(\d{2})-(\d{2})$', s)
+        match = re.match(r'^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:[ ].*)?$', s)
         if match:
-            candidate = s
-        else:
-            # Try dd-mm-yyyy
-            match = re.match(r'^(\d{2})-(\d{2})-(\d{4})$', s)
-            if match:
-                d, m, y = match.groups()
-                candidate = f"{y}-{m}-{d}"
+            day, month, year = (int(g) for g in match.groups())
 
-    if candidate is None:
+    if year is None:
         return None
     # Validate a real calendar date so invalid dates (e.g. 31/02, month 13)
     # are not stored in VDate_iso (SQLite would silently roll them over).
     try:
-        datetime.strptime(candidate, '%Y-%m-%d')
-    except ValueError:
+        return date(year, month, day).isoformat()
+    except (ValueError, OverflowError):
         return None
-    return candidate
+
+
+# Aliases -> canonical app column names. Fills canonical keys when missing (never overwrites).
+_COLUMN_ALIASES = {
+    # 'Pdesc' = DatewiseMonthlySalesRegister's main description column
+    # (item/party/product description behind each sales row).
+    'GlDesc': ('GlDesc', 'Ledger', 'Account Name', 'AccountName', 'Account', 'GLDesc', 'gldesc', 'Party', 'Name', 'Pdesc', 'PDesc'),
+    'GrpDesc': ('GrpDesc', 'Grpdesc', 'Account Group', 'Group', 'Group Name', 'GrpName', 'AccountGroup'),
+    'Catagory': ('Catagory', 'Category'),
+    'VNo': ('VNo', 'Voucher Number', 'Voucher No', 'VoucherNumber', 'VoucherNo'),
+    'VDate': ('VDate', 'Date', 'Voucher Date', 'VoucherDate'),
+    'Narration': ('Narration', 'Description', 'Nar', 'Remarks', 'Narration.', 'Particulars'),
+    # 'Value' = DatewiseMonthlySalesRegister's sales amount column.
+    'DrAmt': ('DrAmt', 'LocalDrAmt', 'Debit Amount', 'Debit', 'DebitAmount', 'DebitAmt', 'Value', 'Amount'),
+    'CrAmt': ('CrAmt', 'LocalCrAmt', 'Credit Amount', 'Credit', 'CreditAmount', 'CreditAmt'),
+}
+# Numeric canonical amount columns that should mirror DrAmt/CrAmt.
+_AMOUNT_MIRRORS = {
+    'DrAmt': ('LocalDrAmt',),
+    'CrAmt': ('LocalCrAmt',),
+}
+
+# Canonical columns guaranteed to exist (so no query/index ever hits "no such column").
+_CANONICAL_DEFAULTS = {
+    'GlDesc': '',
+    'GrpDesc': '',
+    'Catagory': '',
+    'Source': '',
+    'VNo': '',
+    'Narration': '',
+    'DrAmt': 0.0,
+    'CrAmt': 0.0,
+    'LocalDrAmt': 0.0,
+    'LocalCrAmt': 0.0,
+}
+
+
+def _find_key_ci(mapping: dict, name: str):
+    """Return the actual key in `mapping` matching `name`, case-insensitively (None if absent).
+
+    SQLite identifiers are case-insensitive, so `GrpDesc`/`Grpdesc`/`GRPDESC`
+    refer to the same column; source schemas vary in key case.
+    """
+    if name in mapping:
+        return name
+    lname = name.lower()
+    for key in mapping:
+        if key.lower() == lname:
+            return key
+    return None
+
+
+def _first_present(rec: dict, names: tuple) -> tuple[bool, object]:
+    # first pass: non-empty value (exact key, then case-insensitive key match)
+    for n in names:
+        key = _find_key_ci(rec, n)
+        if key is not None and rec[key] is not None and rec[key] != '':
+            return True, rec[key]
+    # second pass allow empty-but-present
+    for n in names:
+        key = _find_key_ci(rec, n)
+        if key is not None:
+            return True, rec[key]
+    return False, None
+
+
+def normalize_records(records: list[dict]) -> list[dict]:
+    """Map source-specific field names to canonical app columns (additive; keeps originals).
+
+    E.g. API 'Ledger' -> 'GlDesc', 'Account Group' -> 'GrpDesc', 'Debit Amount'/'Credit Amount'
+    -> 'DrAmt'/'CrAmt' (+ LocalDrAmt/LocalCrAmt). Any URL/source schema becomes loadable.
+    """
+    out = []
+    for rec in records:
+        if not isinstance(rec, dict):
+            out.append(rec)
+            continue
+        new = dict(rec)
+        for canonical, names in _COLUMN_ALIASES.items():
+            # Case-insensitive: source `Grpdesc`/`GRPDESC` already satisfy canonical `GrpDesc`
+            # (SQLite identifiers are case-insensitive); never add a second, colliding key.
+            # When the canonical column exists under a different case, fill THAT key
+            # (e.g. `Grpdesc`) instead of adding a duplicate `GrpDesc` key.
+            existing_key = _find_key_ci(new, canonical)
+            if existing_key is not None and new[existing_key] not in (None, ''):
+                continue
+            found, value = _first_present(rec, names)
+            if found:
+                new[existing_key or canonical] = value
+        # Mirror amounts for code that reads LocalDrAmt/LocalCrAmt.
+        for canonical, mirrors in _AMOUNT_MIRRORS.items():
+            if canonical in new:
+                for m in mirrors:
+                    if m not in new or new[m] in (None, ''):
+                        try:
+                            new[m] = parse_amount(new[canonical])
+                        except Exception:
+                            new[m] = new[canonical]
+        # Guarantee canonical columns exist (empty defaults) so nothing hits "no such column".
+        # Case-insensitive presence check: never add `GrpDesc` when source already has `Grpdesc`;
+        # fill the existing (case-variant) key instead of creating a duplicate.
+        for canonical, default in _CANONICAL_DEFAULTS.items():
+            existing_key = _find_key_ci(new, canonical)
+            if existing_key is None:
+                new[canonical] = default
+            elif new[existing_key] is None:
+                new[existing_key] = default
+        out.append(new)
+    return out
 
 
 def profile_records(records: list[dict]) -> dict:
@@ -125,6 +225,8 @@ def profile_records(records: list[dict]) -> dict:
         'top_values': {},
         'numeric_stats': {}
     }
+
+    _alt_ranges: list[tuple[str, str]] = []  # ranges of non-primary date columns (fallback only)
 
     # Collect values per column
     col_values = {col: [] for col in columns}
@@ -166,10 +268,17 @@ def profile_records(records: list[dict]) -> dict:
             if dates:
                 col_profile['min'] = min(dates)
                 col_profile['max'] = max(dates)
-                if profile['date_range']['min'] is None or col_profile['min'] < profile['date_range']['min']:
-                    profile['date_range']['min'] = col_profile['min']
-                if profile['date_range']['max'] is None or col_profile['max'] > profile['date_range']['max']:
-                    profile['date_range']['max'] = col_profile['max']
+                # Global date_range comes from the primary voucher-date
+                # column (VDate/Date) when present: other date-like columns
+                # (e.g. Nepali Miti BS dates like 32/03/2082) must not pollute
+                # the AD period with BS years (2082/2083).
+                if col.lower() in ('vdate', 'date'):
+                    if profile['date_range']['min'] is None or col_profile['min'] < profile['date_range']['min']:
+                        profile['date_range']['min'] = col_profile['min']
+                    if profile['date_range']['max'] is None or col_profile['max'] > profile['date_range']['max']:
+                        profile['date_range']['max'] = col_profile['max']
+                else:
+                    _alt_ranges.append((col_profile['min'], col_profile['max']))
 
         # Top values (for categorical columns)
         if col_type == 'text' and non_null:
@@ -178,6 +287,11 @@ def profile_records(records: list[dict]) -> dict:
             profile['distinct_counts'][col] = col_profile['distinct_count']
 
         profile['columns'][col] = col_profile
+
+    # Fallback: no VDate/Date column -- use the widest span of other date columns.
+    if profile['date_range']['min'] is None and _alt_ranges:
+        profile['date_range']['min'] = min(lo for lo, _ in _alt_ranges)
+        profile['date_range']['max'] = max(hi for _, hi in _alt_ranges)
 
     return profile
 
@@ -434,9 +548,18 @@ def create_sqlite_table(conn: sqlite3.Connection, records: list[dict], profile: 
     """Create SQLite table with appropriate columns and derived columns."""
     cursor = conn.cursor()
 
-    # Determine column types
+    # Determine column types. Guard against duplicate / empty column names
+    # (e.g. source already has GrpDesc AND an alias maps to it) -> no "duplicate column name".
+    # SQLite identifiers are case-insensitive: `GrpDesc`/`Grpdesc`/`GRPDESC` are the SAME
+    # column, so dedup must compare lowercase (source `Grpdesc` vs canonical `GrpDesc`).
+    DERIVED_NAMES = ('VDate_iso', 'net_amount', 'is_opening', 'year', 'month', 'week', 'day')
     columns = []
+    seen_cols = {name.lower() for name in DERIVED_NAMES}  # source columns must not collide with derived columns
     for col, info in profile['columns'].items():
+        key = col.lower() if col else ''
+        if not col or key in seen_cols:
+            continue
+        seen_cols.add(key)
         col_type = info['type']
         if col_type == 'number':
             sql_type = 'REAL'
@@ -444,27 +567,40 @@ def create_sqlite_table(conn: sqlite3.Connection, records: list[dict], profile: 
             sql_type = 'TEXT'  # Store as ISO string
         else:
             sql_type = 'TEXT'
-        columns.append(f'"{col}" {sql_type}')
+        safe_col = col.replace('"', '""')
+        columns.append(f'"{safe_col}" {sql_type}')
 
-    # Add derived columns
-    columns.append('"VDate_iso" TEXT')
-    columns.append('"net_amount" REAL')
-    columns.append('"is_opening" INTEGER')
-    columns.append('"year" INTEGER')
-    columns.append('"month" INTEGER')
-    columns.append('"week" INTEGER')
-    columns.append('"day" INTEGER')
+    # Add derived columns. (Source columns colliding with a derived name are skipped above.)
+    derived = [
+        ('VDate_iso', 'TEXT'),
+        ('net_amount', 'REAL'),
+        ('is_opening', 'INTEGER'),
+        ('year', 'INTEGER'),
+        ('month', 'INTEGER'),
+        ('week', 'INTEGER'),
+        ('day', 'INTEGER'),
+    ]
+    for dname, dtype in derived:
+        columns.append(f'"{dname}" {dtype}')
+        seen_cols.add(dname)
 
     create_sql = f'CREATE TABLE IF NOT EXISTS data ({", ".join(columns)})'
     cursor.execute(create_sql)
 
-    # Create indexes for common queries
-    cursor.execute('CREATE INDEX IF NOT EXISTS idx_vdate_iso ON data(VDate_iso)')
-    cursor.execute('CREATE INDEX IF NOT EXISTS idx_gldesc ON data(GlDesc)')
-    cursor.execute('CREATE INDEX IF NOT EXISTS idx_source ON data(Source)')
-    cursor.execute('CREATE INDEX IF NOT EXISTS idx_grpdesc ON data(GrpDesc)')
-    cursor.execute('CREATE INDEX IF NOT EXISTS idx_catagory ON data(Catagory)')
-    cursor.execute('CREATE INDEX IF NOT EXISTS idx_vno ON data(VNo)')
+    # Create indexes for common queries, only on columns that actually exist.
+    # Case-insensitive match: `GrpDesc` reference matches a `Grpdesc` column in SQLite.
+    existing = {row[1] for row in cursor.execute("PRAGMA table_info(data)").fetchall()}
+    existing_lower = {name.lower() for name in existing}
+    for index_name, column in (
+        ('idx_vdate_iso', 'VDate_iso'),
+        ('idx_gldesc', 'GlDesc'),
+        ('idx_source', 'Source'),
+        ('idx_grpdesc', 'GrpDesc'),
+        ('idx_catagory', 'Catagory'),
+        ('idx_vno', 'VNo'),
+    ):
+        if column.lower() in existing_lower:
+            cursor.execute(f'CREATE INDEX IF NOT EXISTS {index_name} ON data("{column}")')
 
     conn.commit()
 
@@ -473,13 +609,19 @@ def insert_records(conn: sqlite3.Connection, records: list[dict], profile: dict)
     """Insert records into SQLite table with derived columns."""
     cursor = conn.cursor()
 
-    # Get column names
-    cols = list(profile['columns'].keys())
+    # Get column names. Dedup; match table; never re-add derived-name source cols.
+    # Case-insensitive matching (SQLite identifiers are case-insensitive).
+    DERIVED = ("VDate_iso", "net_amount", "is_opening", "year", "month", "week", "day")
+    table_cols = {row[1] for row in conn.execute("PRAGMA table_info(data)").fetchall()}
+    table_lower = {name.lower() for name in table_cols}
+    derived_lower = {name.lower() for name in DERIVED}
+    cols = [c for c in dict.fromkeys(profile['columns'].keys())
+            if c and c.lower() in table_lower and c.lower() not in derived_lower]
     # VDate_iso, net_amount, is_opening, year, month, week, and day.
-    placeholders = ', '.join(['?'] * (len(cols) + 7))
-    quoted_cols = ', '.join(f'"{col}"' for col in cols)
+    placeholders = ', '.join(['?'] * (len(cols) + len(DERIVED)))
+    quoted_cols = ', '.join(f'"{col.replace(chr(34), chr(34)+chr(34))}"' for col in cols)
 
-    insert_sql = f'INSERT INTO data ({quoted_cols}, "VDate_iso", "net_amount", "is_opening", "year", "month", "week", "day") VALUES ({placeholders})'
+    insert_sql = f'INSERT INTO data ({quoted_cols}{", " if quoted_cols else ""}{", ".join(chr(34)+d+chr(34) for d in DERIVED)}) VALUES ({placeholders})'
 
     count = 0
     for rec in records:

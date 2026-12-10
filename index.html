@@ -267,7 +267,7 @@
         .config-switcher .btn { flex-shrink: 0; }
 
         /* ============================================================
-           SCREEN 2: Welcome
+           SCREEN 3: Welcome
            ============================================================ */
         .screen-welcome {
             align-items: center;
@@ -323,7 +323,7 @@
         .welcome-footer .link:hover { text-decoration: underline; }
 
         /* ============================================================
-           SCREEN 3: Chat
+           SCREEN 4: Chat
            ============================================================ */
         .screen.screen-chat { flex-direction: row; }
         .screen.screen-chat.active { flex-direction: row; }
@@ -399,6 +399,16 @@
         .message .meta { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--text-muted); margin-bottom: 4px; }
         .message.user .meta { justify-content: flex-end; }
         .message .text { color: var(--text-primary); line-height: 1.7; white-space: pre-wrap; word-wrap: break-word; font-size: 14px; }
+        /* Chat polish: bubbled cards, softer header, token/provider chips */
+        .chat-header { box-shadow: 0 1px 10px rgba(0, 0, 0, 0.07); position: relative; z-index: 5; }
+        .message .content { border-radius: 14px; padding: 12px 16px; }
+        .message.assistant .content { background: var(--bg-secondary); border: 1px solid var(--border); }
+        .message.user .content { background: var(--bg-tertiary); border: 1px solid var(--border); flex: 0 1 auto; max-width: 78%; }
+        .message .avatar { box-shadow: 0 1px 5px rgba(0, 0, 0, 0.22); }
+        .message .message-actions { margin-top: 10px; }
+        .provider-badge { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px; border: 1px dashed var(--border); color: var(--text-muted); font-size: 11px; font-weight: 500; white-space: nowrap; }
+        .provider-badge::before { content: '⚡'; font-size: 11px; }
+        .token-usage { display: inline-flex; align-items: center; margin-top: 10px; padding: 3px 10px; border-radius: 999px; background: var(--bg-tertiary); border: 1px solid var(--border); color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 
         /* Markdown rendering */
         .message .text h1, .message .text h2, .message .text h3 { font-weight: 600; margin: 12px 0 8px; color: var(--text-primary); }
@@ -420,9 +430,13 @@
 
         /* Tables */
         .table-wrapper { overflow-x: auto; margin: 12px 0; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-card); }
+        .table-wrapper table tr.group-header th { background: var(--bg-tertiary); text-align: center; font-weight: 700; border-bottom: 1px solid var(--border); }
         .message table { width: 100%; border-collapse: collapse; font-size: 12px; font-family: var(--font-sans); }
         .message .table-wrapper > table { min-width: 480px; }
-        .message th, .message td { padding: 9px 14px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: top; }
+        .message th, .message td { padding: 9px 14px; text-align: center; border-bottom: 1px solid var(--border); vertical-align: middle; }
+        .message th.align-left, .message td.align-left { text-align: left; }
+        .message th.align-center, .message td.align-center { text-align: center; }
+        .message th.align-right, .message td.align-right { text-align: right; }
         .message th { background: var(--bg-tertiary); font-weight: 600; color: var(--text-primary); white-space: nowrap; cursor: pointer; user-select: none; position: sticky; top: 0; z-index: 1; letter-spacing: 0.2px; }
         .message th:hover { background: var(--border); }
         .message th.sorted-asc::after { content: ' ▲'; font-size: 10px; }
@@ -436,6 +450,8 @@
         .message td.number, .message th.number { text-align: right; }
         .table-search { padding: 8px 12px; background: var(--bg-tertiary); border-bottom: 1px solid var(--border); display: flex; gap: 8px; align-items: center; font-size: 12px; }
         .table-search input { flex: 1; padding: 6px 10px; font-size: 12px; }
+        .table-export-btn { display: inline-flex; align-items: center; gap: 4px; padding: 5px 10px; font-size: 11px; font-weight: 500; color: var(--text-secondary); background: var(--bg-card); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; white-space: nowrap; transition: all var(--transition); }
+        .table-export-btn:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-light); }
 
         /* Charts */
         .message.assistant .kpi-grid + .chart-grid { margin-top: 4px; }
@@ -448,11 +464,26 @@
         .chart-wrapper { margin: 12px 0; background: var(--bg-primary); border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
         .chart-header { padding: 10px 12px; background: var(--bg-tertiary); border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 500; }
         .chart-container { padding: 16px; min-height: 280px; position: relative; }
-        /* renderChart output uses class="chart" */
-        .chart { margin: 0; padding: 14px 14px 10px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
-        .chart-title { font-size: 13px; font-weight: 600; color: var(--text-primary); margin-bottom: 10px; }
+        /* renderChart output uses class="chart" — polished card + SVG styling */
+        .chart { margin: 0; padding: 16px 16px 12px; background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08); }
+        .chart-title { font-size: 14px; font-weight: 700; letter-spacing: 0.2px; color: var(--text-primary); margin-bottom: 6px; padding-left: 10px; border-left: 3px solid var(--accent); }
+        .chart-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 2px 0 10px 10px; font-size: 11px; color: var(--text-secondary); }
+        .chart-legend .lg-item { display: inline-flex; align-items: center; gap: 6px; }
+        .chart-legend .lg-dot { width: 10px; height: 10px; border-radius: 3px; display: inline-block; box-shadow: inset 0 -1px 2px rgba(0,0,0,0.18); }
         .chart svg { display: block; width: 100%; max-width: 640px; height: auto; max-height: 300px; color: var(--text-muted); }
-        .chart svg text { fill: var(--text-secondary); }
+        .chart svg text { fill: var(--text-secondary); font-family: var(--font-sans); }
+        .chart .axis-label { font-size: 9px; fill: var(--text-muted); }
+        .chart .bar-value { font-size: 9.5px; font-weight: 600; fill: var(--text-secondary); }
+        .chart rect.bar { transition: opacity 0.15s ease, filter 0.15s ease; }
+        .chart rect.bar:hover { opacity: 0.85; filter: brightness(1.15); }
+        .chart line.grid-line { stroke: var(--border); stroke-width: 1; opacity: 0.6; }
+        .chart line.zero-line { stroke: var(--text-muted); stroke-width: 1.2; opacity: 0.45; }
+        .chart polyline.series-line { stroke-linejoin: round; stroke-linecap: round; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.25)); transition: opacity 0.15s ease; }
+        .chart polyline.series-line:hover { opacity: 0.8; }
+        .chart circle.pt { stroke: var(--bg-secondary); stroke-width: 1.5; transition: opacity 0.15s ease; }
+        .chart circle.pt:hover { opacity: 0.7; }
+        .chart path.slice { stroke: var(--bg-secondary); stroke-width: 2; transition: opacity 0.15s ease; }
+        .chart path.slice:hover { opacity: 0.85; }
         .chart .table-wrapper { margin: 10px 0 2px; border-radius: 6px; }
         .chart .table-wrapper > table { min-width: 0; font-size: 11px; }
         .chart .table-wrapper th, .chart .table-wrapper td { padding: 6px 10px; }
@@ -598,6 +629,71 @@
         /* Utility */
         .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
         .hidden { display: none !important; }
+
+        /* ============================================================
+           Select Company (after login) — clean flat, no shadows/gradients
+           ============================================================ */
+        .screen-select-company {
+            align-items: stretch;
+            justify-content: flex-start;
+            background: #ffffff;
+            font-family: Arial, Helvetica, sans-serif;
+        }
+        .select-company {
+            width: 100%;
+            max-width: 1000px;
+            margin: 0 auto;
+            padding: 24px;
+            align-self: center;
+        }
+        .select-company-header {
+            background: #559b74;
+            color: #ffffff;
+            text-align: center;
+            padding: 16px 20px;
+            border-radius: 4px 4px 0 0;
+        }
+        .select-company-title {
+            font-family: Arial, Helvetica, sans-serif;
+            font-size: 22px;
+            font-weight: 700;
+            color: #ffffff;
+            margin: 0;
+        }
+        .select-company-body {
+            background: #e1ede6;
+            border: 1px solid #cdddd3;
+            border-top: none;
+            border-radius: 0 0 4px 4px;
+            padding: 16px;
+        }
+        .company-table {
+            width: 100%;
+            border-collapse: collapse;
+            background: #e1ede6;
+            font-family: Arial, Helvetica, sans-serif;
+            font-size: 14px;
+        }
+        .company-table th,
+        .company-table td {
+            border: 1px solid #ffffff;
+            padding: 10px 12px;
+            text-align: left;
+            color: #1f2d24;
+        }
+        .company-table thead th {
+            font-weight: 700;
+            color: #1a1a1a;
+            border-bottom: 1px solid #ffffff;
+        }
+        .company-table tbody tr {
+            cursor: pointer;
+            background: #e1ede6;
+            transition: background 0.1s ease;
+        }
+        .company-table tbody tr:hover {
+            background: #d3e6da;
+        }
     </style>
 </head>
 <body>
@@ -611,15 +707,12 @@
                     <rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/>
                 </svg>
                 <h1>API Settings</h1>
-                <span class="badge" id="screenIndicator">Step 1 of 3</span>
+                <span class="badge" id="screenIndicator">Step 1 of 4</span>
             </div>
 
             <div class="settings-body">
-                <!-- Company name input (replaces saved-configuration dropdown) -->
-                <div class="config-switcher" id="configSwitcher">
-                    <label for="configCompanyInput" class="sr-only">Company name</label>
-                    <input type="text" id="configCompanyInput" name="configCompanyInput" placeholder="Your company name"
-                           autocomplete="off" oninput="syncCompanyName(this.value)">
+                <!-- Company add removed; company name comes from domain. -->
+                <div class="config-switcher hidden" id="configSwitcher" aria-hidden="true">
                     <button type="button" class="btn btn-secondary btn-sm" onclick="showNewConfigForm()">+ New</button>
                 </div>
 
@@ -631,40 +724,68 @@
                             Connection
                         </h2>
 
+                        <!-- Domain name: text INPUT (not a list) -->
                         <div class="field-group">
-                            <label for="baseUrl">API Base URL <span style="color: var(--error);">*</span></label>
+                            <label for="domainName">Domain Name <span style="color: var(--error);">*</span></label>
                             <div class="input-wrapper">
-                                <input type="text" id="baseUrl" name="baseUrl" placeholder="https://api.example.com/financereport/xyz?" required>
+                                <input type="text" id="domainName" name="domainName" value="globaltechsolution.com.np" placeholder="Enter your domain name (e.g. globaltechsolution.com.np or powerbiapi.globaltechsolution.com.np)" autocomplete="off" required oninput="onDomainChange(this.value)">
                             </div>
-                            <p class="input-hint">Base URL of your company API. If no scheme, http:// is assumed.</p>
+                            <p class="input-hint">Type your domain name. Can't be empty. Full subdomain works too (e.g. powerbiapi.globaltechsolution.com.np, myomsapi.globaltechsolution.com.np).</p>
                         </div>
 
-                        <div class="field-row">
-                            <div class="field-group">
-                                <label for="database">Database Name <span style="color: var(--error);">*</span></label>
-                                <div class="input-wrapper">
-                                    <input type="text" id="database" name="database" placeholder="GMPL8384" required>
-                                </div>
+                        <!-- Pre-configured API -->
+                        <div class="field-group">
+                            <label for="apiPreset">API</label>
+                            <div class="input-wrapper" style="display: flex; gap: 8px; align-items: center;">
+                                <select id="apiPreset" name="apiPreset" onchange="applyApiPreset(this.value)" style="flex: 1;">
+                                    <option value="">Select an API…</option>
+                                    <option value="accountTransaction">Account Transaction — /api/MasterList/AccountTransaction (powerbiapi) · finance</option>
+                                    <option value="mobileFinanceReport">Mobile Finance Report — /api/MasterList/MobileFinanceReport (myomsapi) · finance</option>
+                                    <option value="datewiseSalesPowerbi">Datewise Monthly Sales Register — /api/MasterList/DatewiseMonthlySalesRegister (powerbiapi) · sales</option>
+                                    <!-- Hidden option (not shown in the list) so the + Add button can still enter/remember a custom API -->
+                                    <option value="custom" hidden>Custom / new API…</option>
+                                </select>
+                                <button type="button" class="btn btn-secondary btn-sm" onclick="addApiFromUi()" title="Add a new API that is not in the list">+ Add</button>
                             </div>
-                            <div class="field-group">
-                                <label for="paramName">Parameter Name</label>
-                                <div class="input-wrapper">
-                                    <input type="text" id="paramName" name="paramName" value="dbname" placeholder="dbname">
-                                </div>
-                                <p class="input-hint">Query parameter for database (default: dbname)</p>
-                            </div>
+                            <p class="input-hint">Pick an API to auto-fill the database below, or click + Add to enter a new API endpoint. The final URL is built from your domain name.</p>
                         </div>
 
-                        <!-- URL Builder Preview -->
-                        <div class="url-builder">
-                            <div class="label">Setting Result (Auto-generated Final URL)</div>
-                            <div class="result" id="finalUrl" contenteditable="true" spellcheck="false"></div>
-                            <p class="input-hint" style="margin-top: 8px;">Joining rules: <code>? → base + "dbname=" + DB</code> | <code>no ? → base + "?dbname=" + DB</code> | <code>{db} → replace placeholder</code>. Editable if needed.</p>
+                        <!-- Hidden in UI (still functional): API endpoint / Database / Parameter / Setting Result -->
+                        <div id="endpointFields" class="hidden" aria-hidden="true">
+                            <!-- API Endpoint (hidden; auto-filled from domain + API) -->
+                            <div class="field-group">
+                                <label for="baseUrl">API Endpoint</label>
+                                <div class="input-wrapper">
+                                    <input type="text" id="baseUrl" name="baseUrl" placeholder="https://powerbiapi.globaltechsolution.com.np/api/MasterList/AccountTransaction?dbname=AI00008301">
+                                </div>
+                            </div>
+
+                            <!-- Database Name / Parameter Name (hidden; auto) -->
+                            <div class="field-row">
+                                <div class="field-group">
+                                    <label for="database">Database Name</label>
+                                    <div class="input-wrapper">
+                                        <input type="text" id="database" name="database" placeholder="AI00008301">
+                                    </div>
+                                </div>
+                                <div class="field-group">
+                                    <label for="paramName">Parameter Name</label>
+                                    <div class="input-wrapper">
+                                        <input type="text" id="paramName" name="paramName" value="dbname" placeholder="dbname">
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- URL Builder Preview (hidden) -->
+                            <div class="url-builder">
+                                <div class="label">Setting Result (Auto-generated Final URL)</div>
+                                <div class="result" id="finalUrl" contenteditable="true" spellcheck="false"></div>
+                            </div>
                         </div>
                     </div>
 
-                    <!-- Advanced Settings -->
-                    <div class="section">
+                    <!-- Advanced Settings (hidden in UI; still functional) -->
+                    <div class="section hidden" aria-hidden="true">
                         <div class="advanced-toggle" id="advancedToggle" onclick="toggleAdvanced()" aria-expanded="false">
                             <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
                             <span>Advanced (Authentication format, Timeout, OpenAI)</span>
@@ -711,17 +832,19 @@
                                     </div>
                                 </div>
                             </div>
+                            <div class="field-group">
+                                <label for="openaiProviders">Extra Providers for Auto-Switch (optional — ek line me ek provider)</label>
+                                <div class="input-wrapper">
+                                    <textarea id="openaiProviders" name="openaiProviders" rows="3" placeholder="Name | Base URL | Model | API Key" style="width:100%; font-family: var(--font-mono); font-size: 12px;"></textarea>
+                                </div>
+                                <p class="input-hint">Format: <code>Name | Base URL | Model | API Key</code> — pehla provider fail ho (401/402/429/5xx) to chat khud agle provider par switch ho jayega. API key khali chhodo to pehle se saved key use hogi.</p>
+                            </div>
                         </div>
                     </div>
 
-                    <!-- Config Name -->
-                    <div class="section">
-                        <div class="field-group">
-                            <label for="configName">Company Name</label>
-                            <div class="input-wrapper">
-                                <input type="text" id="configName" name="configName" placeholder="My Company (auto-generated if empty)">
-                            </div>
-                        </div>
+                    <!-- Company add removed; company name is whatever is in your domain (hidden; no repeat). -->
+                    <div class="section hidden" aria-hidden="true">
+                        <input type="text" id="configName" name="configName" value="" readonly>
                     </div>
 
                     <div class="btn-group">
@@ -729,12 +852,83 @@
                         <button type="submit" class="btn btn-primary btn-lg">Save & Continue</button>
                     </div>
                     <p class="input-hint" id="configSaveResult" role="status" aria-live="polite"></p>
+
                 </form>
             </div>
         </div>
     </div>
 
-    <!-- SCREEN 2: Welcome -->
+    <!-- SCREEN 2: Login (credentials verified server-side with myoms; no hardcoded username/password) -->
+    <div class="screen screen-settings" id="screenLogin">
+        <div class="settings-container">
+            <div class="settings-header">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: var(--accent);">
+                    <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+                </svg>
+                <h1>Login</h1>
+                <span class="badge">Step 2 of 4</span>
+            </div>
+
+            <div class="settings-body">
+                <form id="loginForm" novalidate onsubmit="handleLogin(event)">
+                    <div class="section">
+                        <h2 class="section-title">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 4-6 8-6s8 2 8 6"/></svg>
+                            Credentials
+                        </h2>
+
+                        <div class="field-group">
+                            <label for="loginUserName">UserName <span style="color: var(--error);">*</span></label>
+                            <div class="input-wrapper">
+                                <input type="text" id="loginUserName" name="UserName" value="" autocomplete="username" placeholder="UserName" required>
+                            </div>
+                        </div>
+
+                        <div class="field-group">
+                            <label for="loginUserPws">Password <span style="color: var(--error);">*</span></label>
+                            <div class="input-wrapper">
+                                <input type="password" id="loginUserPws" name="UserPws" value="" autocomplete="current-password" placeholder="UserPws" required>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="btn-group">
+                        <button type="button" class="btn btn-secondary" onclick="showScreen('settings'); return false;">Back</button>
+                        <button type="submit" class="btn btn-primary btn-lg">Login</button>
+                    </div>
+                    <p class="input-hint" id="loginResult" role="status" aria-live="polite"></p>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- Select Company (after login) -->
+    <div class="screen screen-select-company" id="screenSelectCompany">
+        <div class="select-company">
+            <div class="select-company-header">
+                <h1 class="select-company-title">Select Company</h1>
+            </div>
+            <div class="select-company-body">
+                <!-- Which database + API + company this is, from the selected API (not random) -->
+                <div class="db-info" id="dbInfo" style="margin-bottom:12px; padding:8px 12px; border:1px solid #cdddd3; border-radius:4px; background:#f3f8f5; font-family:Arial,Helvetica,sans-serif; font-size:13px; color:#1a1a1a;"></div>
+                <table class="company-table" id="companyTable">
+                    <thead>
+                        <tr>
+                            <th>Initial</th>
+                            <th>Company Name</th>
+                            <th>Start Date</th>
+                            <th>End Date</th>
+                        </tr>
+                    </thead>
+                    <tbody id="companyTableBody">
+                        <!-- One row per company, generated by JS -->
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <!-- SCREEN 3: Welcome -->
     <div class="screen screen-welcome" id="screenWelcome">
         <div class="welcome-container">
             <div class="welcome-header">
@@ -767,7 +961,7 @@
         </div>
     </div>
 
-    <!-- SCREEN 3: Chat -->
+    <!-- SCREEN 4: Chat -->
     <div class="screen screen-chat" id="screenChat">
         <!-- Chat history sidebar (ChatGPT-style) -->
         <aside class="chat-sidebar" id="chatSidebar">
@@ -796,6 +990,7 @@
                     <span id="chatCompanyName">Company</span>
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
                 </div>
+                <span class="provider-badge" id="providerBadge" title="LLM provider serving this chat — auto-switches to the next provider on errors">Provider: auto</span>
             </div>
             <div class="chat-header-right">
                 <div class="header-control">
@@ -808,6 +1003,10 @@
                 <button class="btn btn-secondary btn-sm" onclick="newChat()">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
                     <span>New Chat</span>
+                </button>
+                <button class="btn btn-ghost btn-sm" onclick="logout()" title="Logout">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 22 12 16 7"/><line x1="22" y1="12" x2="10" y2="12"/></svg>
+                    <span>Logout</span>
                 </button>
                 <button class="btn btn-ghost btn-sm" onclick="toggleTheme()">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" id="themeIconSun"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
@@ -942,6 +1141,7 @@
         const state = {
             currentScreen: 'settings',
             currentConfigId: '',
+            currentDb: '',
             sessionId: '',
             asOfDate: '',
             isRecording: false,
@@ -950,13 +1150,84 @@
             lastTableData: null,
             // Additive: optional ledger/party name (GlDesc) to focus chat answers on. Empty = unchanged behavior.
             currentGlDesc: '',
+            // Login state (myoms-verified via POST /api/login; password not stored; no local user session).
+            login: null,
             theme: localStorage.getItem('theme') || 'dark'
+        };
+
+        // Known company domains (domain name replaces raw api_base_url).
+        const DOMAINS = [
+            'globaltechsolution.com.np',
+            'globaltech.com.np',
+            'omsird.com',
+            'globaltechnepal.com',
+            'karmacharyagroup.com'
+        ];
+        const DEFAULT_DOMAIN = DOMAINS[0];
+
+        // Pre-configured APIs (exact endpoints provided; Glcode left blank as listed).
+        const API_PRESETS = {
+            accountTransaction: {
+                label: 'Account Transaction',
+                subdomain: 'powerbiapi', scheme: 'https', port: '',
+                baseUrl: (domain) => `${domainHost(domain, 'powerbiapi', 'https', '')}/api/MasterList/AccountTransaction?dbname=AI00008301`,
+                database: 'AI00008301',
+                paramName: 'dbname'
+            },
+            mobileFinanceReport: {
+                label: 'Mobile Finance Report',
+                subdomain: 'myomsapi', scheme: 'http', port: ':802',
+                baseUrl: (domain) => `${domainHost(domain, 'myomsapi', 'http', ':802')}/api/MasterList/MobileFinanceReport?dbname=AI00008301`,
+                database: 'AI00008301',
+                paramName: 'dbname'
+            },
+            datewiseSales: {
+                label: 'Datewise Monthly Sales Register',
+                subdomain: 'myomsapi', scheme: 'http', port: ':802',
+                baseUrl: (domain) => `${domainHost(domain, 'myomsapi', 'http', ':802')}/api/MasterList/DatewiseMonthlySalesRegister?dbname=SAYY008201&Glcode=`,
+                database: 'SAYY008201',
+                paramName: 'dbname'
+            },
+            datewiseSalesPowerbi: {
+                label: 'Datewise Monthly Sales Register (Power BI)',
+                subdomain: 'powerbiapi', scheme: 'https', port: '',
+                baseUrl: (domain) => `${domainHost(domain, 'powerbiapi', 'https', '')}/api/MasterList/DatewiseMonthlySalesRegister?dbname=AI00008301&Glcode=`,
+                database: 'AI00008301',
+                paramName: 'dbname'
+            }
         };
 
         // ============================================================
         // Utility Functions
         // ============================================================
         function $(id) { return document.getElementById(id); }
+        // Extract a bare domain name from a URL or return the input if it is already a domain.
+        function domainOf(url) {
+            if (!url) return DEFAULT_DOMAIN;
+            try {
+                const u = new URL(url.includes('://') ? url : `http://${url}`);
+                return u.hostname || DEFAULT_DOMAIN;
+            } catch (e) {
+                return String(url).replace(/^https?:\/\//, '').split('/')[0].split(':')[0] || DEFAULT_DOMAIN;
+            }
+        }
+        // Registrable domain known-api-subdomains stripped (powerbiapi./myomsapi.).
+        function registrableDomain(url) {
+            let host = domainOf(url).toLowerCase();
+            for (const p of ['powerbiapi.', 'myomsapi.', 'myoms.', 'api.', 'www.']) { if (host.startsWith(p)) { host = host.slice(p.length); break; } }
+            return host;
+        }
+        // Build scheme://subdomain.ROOT:port from any domain input.
+        // Accepts root OR full subdomain (e.g. powerbiapi.globaltechsolution.com.np);
+        // `subdomain` is prepended to the registrable root. Scheme/port/path stripped.
+        function domainHost(domain, subdomain, scheme = 'https', port = '') {
+            let d = (domain || '').trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '').split(':')[0].toLowerCase();
+            if (!d) d = DEFAULT_DOMAIN;
+            const root = registrableDomain(d);
+            return `${scheme}://${subdomain}.${root}${port}`;
+        }
+        // Company name = domain root (e.g. globaltechsolution.com.np -> globaltechsolution).
+        function companyFromDomain(url) { return registrableDomain(url).split('.')[0] || registrableDomain(url); }
         function showToast(message, type = 'info') {
             const container = $('toastContainer');
             const toast = document.createElement('div');
@@ -978,6 +1249,28 @@
             state.currentScreen = screenName;
         }
 
+        // Remove the previous company's cached name/state (in-memory state, hidden
+        // form field, every company-name DOM element, and company/config keys in
+        // browser storage) so a fresh login never displays the old company.
+        function clearCompanyCache() {
+            state.currentConfigId = '';
+            state.detected = null;
+            state.currentCompany = null;
+            renderCompanies._list = [];
+            const cfg = $('configName'); if (cfg) cfg.value = '';
+            const welcome = $('welcomeCompanyName'); if (welcome) welcome.textContent = '';
+            const chat = $('chatCompanyName'); if (chat) chat.textContent = '';
+            const dbInfo = $('dbInfo'); if (dbInfo) dbInfo.innerHTML = '';
+            const body = $('companyTableBody'); if (body) body.innerHTML = '';
+            try {
+                [localStorage, sessionStorage].forEach(store => {
+                    Object.keys(store)
+                        .filter(k => /company|config/i.test(k))
+                        .forEach(k => store.removeItem(k));
+                });
+            } catch (e) { /* storage unavailable; in-memory/DOM state above is still cleared */ }
+        }
+
         // ============================================================
         // Theme
         // ============================================================
@@ -997,8 +1290,132 @@
         // ============================================================
         // Settings Screen
         // ============================================================
+        // ============================================================
+        // Domain & API presets
+        // ============================================================
+        function currentDomain() {
+            const sel = $('domainName');
+            const v = (sel && sel.value || '').trim();
+            // Domain name can't be empty; default to globaltechsolution.com.np.
+            // Full subdomain is accepted (e.g. powerbiapi.globaltechsolution.com.np).
+            return v || DEFAULT_DOMAIN;
+        }
+
+        // Effective API base URL sent to the server. No api_base_url key:
+        // user-entered/auto-filled field -> exact endpoint; preset fallback; else https://<domain>.
+        function effectiveBaseUrl() {
+            const entered = (($('baseUrl') && $('baseUrl').value) || '').trim();
+            if (entered) return entered;
+            const preset = API_PRESETS[($('apiPreset') && $('apiPreset').value) || ''];
+            if (preset) return preset.baseUrl(currentDomain());
+            return `https://${currentDomain()}`;
+        }
+
+        // ---- User-added APIs (added from the UI; remembered in this browser) ----
+        const CUSTOM_APIS_KEY = 'customApis';
+        function loadCustomApis() {
+            try { return JSON.parse(localStorage.getItem(CUSTOM_APIS_KEY) || '[]') || []; } catch (e) { return []; }
+        }
+        function saveCustomApis(list) {
+            try { localStorage.setItem(CUSTOM_APIS_KEY, JSON.stringify(list)); } catch (e) { /* storage unavailable */ }
+        }
+        function isCustomMode() {
+            const value = ($('apiPreset') && $('apiPreset').value) || '';
+            return value === 'custom' || value.startsWith('custom:');
+        }
+        function showEndpointFields(show) {
+            const fields = $('endpointFields');
+            if (!fields) return;
+            fields.classList.toggle('hidden', !show);
+            fields.setAttribute('aria-hidden', show ? 'false' : 'true');
+        }
+        // Rebuild the user-added entries in the API dropdown (built-in presets untouched).
+        function renderApiOptions() {
+            return; // List shows only the built-in presets; saved custom APIs stay in localStorage, not in the dropdown
+            const sel = $('apiPreset');
+            if (!sel) return;
+            const current = sel.value;
+            [...sel.querySelectorAll('option[data-custom]')].forEach(o => o.remove());
+            loadCustomApis().forEach((api, i) => {
+                const opt = document.createElement('option');
+                opt.value = `custom:${i}`;
+                opt.dataset.custom = '1';
+                opt.textContent = `${api.label || 'Custom API'}${api.database ? ' · ' + api.database : ''} (custom)`;
+                sel.appendChild(opt);
+            });
+            sel.value = current;
+        }
+        function addApiFromUi() {
+            const sel = $('apiPreset');
+            if (sel) sel.value = 'custom';
+            applyApiPreset('custom');
+        }
+        // Keep the endpoint currently in the form so it is in the list next time.
+        function rememberCurrentApi() {
+            if (!isCustomMode()) return;
+            const baseUrl = ($('baseUrl').value || '').trim();
+            if (!baseUrl) return;
+            const database = ($('database').value || '').trim();
+            const paramName = ($('paramName').value || '').trim() || 'dbname';
+            const list = loadCustomApis();
+            if (!list.some(api => (api.baseUrl || '') === baseUrl && (api.database || '') === database)) {
+                list.push({ label: companyFromDomain(baseUrl) || 'Custom API', baseUrl, database, paramName });
+                saveCustomApis(list);
+                renderApiOptions();
+                $('apiPreset').value = `custom:${list.length - 1}`;
+            }
+        }
+
+        function onDomainChange(value) {
+            // A new domain means a new company: drop the previous company's
+            // cached name so it cannot be shown/saved for this domain.
+            const cfgName = $('configName'); if (cfgName) cfgName.value = '';
+            // Rebuild the endpoint for the newly entered domain.
+            const presetSel = $('apiPreset');
+            const key = presetSel ? presetSel.value : '';
+            if (key === 'custom') {
+                const current = ($('baseUrl').value || '').trim();
+                // Only replace a bare host URL (auto-filled), never a typed path.
+                if (!current || /^https?:\/\/[^/]+$/.test(current)) {
+                    $('baseUrl').value = `https://${currentDomain()}`;
+                }
+            } else if (key) {
+                applyApiPreset(key);
+            }
+            updateFinalUrl();
+        }
+
+        function applyApiPreset(key) {
+            if (key === 'custom') {
+                showEndpointFields(true);
+                if (!$('baseUrl').value.trim()) $('baseUrl').value = `https://${currentDomain()}`;
+                $('baseUrl').focus();
+                updateFinalUrl();
+                return;
+            }
+            if (key.startsWith('custom:')) {
+                const api = loadCustomApis()[Number(key.split(':')[1])];
+                showEndpointFields(true);
+                if (api) {
+                    $('baseUrl').value = api.baseUrl || '';
+                    $('database').value = api.database || '';
+                    $('paramName').value = api.paramName || 'dbname';
+                }
+                updateFinalUrl();
+                return;
+            }
+            showEndpointFields(false);
+            const preset = API_PRESETS[key];
+            if (!preset) { updateFinalUrl(); return; }
+            const domain = currentDomain();
+            $('baseUrl').value = preset.baseUrl(domain);
+            if ($('database')) $('database').value = preset.database;
+            if ($('paramName')) $('paramName').value = preset.paramName;
+            updateFinalUrl();
+        }
+
         function updateFinalUrl() {
-            const base = $('baseUrl').value.trim();
+            const base = effectiveBaseUrl();
             const db = $('database').value.trim();
             const param = $('paramName').value.trim() || 'dbname';
             let result = '';
@@ -1017,7 +1434,20 @@
             $('finalUrl').textContent = result || '(enter base URL and database)';
         }
 
-        ['baseUrl', 'database', 'paramName'].forEach(id => {
+        // When a full URL is pasted, pull dbname out of it into the Database field.
+        function onBaseUrlInput(value) {
+            try {
+                const u = new URL(value.includes('://') ? value : `http://${value}`);
+                const param = ($('paramName').value.trim() || 'dbname');
+                if (u.searchParams.has(param) && $('database')) {
+                    $('database').value = u.searchParams.get(param);
+                }
+            } catch (e) { /* not a full URL yet */ }
+            updateFinalUrl();
+        }
+
+        $('baseUrl').addEventListener('input', () => onBaseUrlInput($('baseUrl').value));
+        ['database', 'paramName'].forEach(id => {
             $(id).addEventListener('input', updateFinalUrl);
         });
 
@@ -1048,7 +1478,7 @@
                         item.innerHTML = `
                             <div>
                                 <div style="font-weight: 500;">${escapeHtml(cfg.name)}</div>
-                                <div style="font-size: 11px; color: var(--text-muted);">${escapeHtml(cfg.api_base_url)} | DB: ${escapeHtml(cfg.database)} | ${cfg.record_count} records</div>
+                                <div style="font-size: 11px; color: var(--text-muted);">${escapeHtml(cfg.domain_name || DEFAULT_DOMAIN)} | DB: ${escapeHtml(cfg.database)} | ${cfg.record_count} records</div>
                             </div>
                             <div style="display: flex; gap: 8px;">
                                 ${cfg.is_current ? '<span style="font-size: 11px; color: var(--success);">● Active</span>' : ''}
@@ -1060,36 +1490,19 @@
                         list.appendChild(item);
                     });
 
-                    // Reflect current company name in the input
+                    // Reflect current company name.
                     const current = data.configs.find(c => c.is_current);
                     if (current) {
                         state.currentConfigId = current.id;
-                        const companyInput = $('configCompanyInput');
-                        if (companyInput && !companyInput.value) companyInput.value = current.name || '';
                     }
                 });
         }
-
-        // Keep the saved-configuration name field in sync with the company name input.
-        function syncCompanyName(value) {
-            const nameField = $('configName');
-            if (nameField) nameField.value = value;
-        }
-        // ...and the reverse direction.
-        document.addEventListener('input', (e) => {
-            if (e.target && e.target.id === 'configName') {
-                const companyInput = $('configCompanyInput');
-                if (companyInput) companyInput.value = e.target.value;
-            }
-        });
 
         function showNewConfigForm() {
             closeModal(null, 'modalConfigSwitcher');
             // Reset form
             $('settingsForm').reset();
             $('configName').value = '';
-            const companyInput = $('configCompanyInput');
-            if (companyInput) companyInput.value = '';
             updateFinalUrl();
             showScreen('settings');
         }
@@ -1105,7 +1518,16 @@
             });
             const data = await res.json();
             if (data.success) {
+                const previousConfigId = state.currentConfigId;
+                const changed = configId !== previousConfigId;
                 state.currentConfigId = configId;
+                try {
+                    const cur = await fetch('/api/config/current', { cache: 'no-store' }).then(r => r.json());
+                    state.currentDb = (cur.api && cur.api.database) || '';
+                } catch (e) { state.currentDb = ''; }
+                // A different db must never inherit the open conversation.
+                // Nothing is deleted: each db keeps its own saved history.
+                if (changed) newChat();
                 loadConfigs();
                 await loadWelcomeData();
                 showScreen('welcome');
@@ -1127,8 +1549,9 @@
         }
 
         async function testConnection() {
+            rememberCurrentApi();
             const payload = {
-                base_url: $('baseUrl').value.trim(),
+                base_url: effectiveBaseUrl(),
                 database: $('database').value.trim(),
                 param_name: $('paramName').value.trim() || 'dbname',
                 api_key_header: $('apiKeyHeader').value.trim() || 'X-API-Key',
@@ -1197,8 +1620,9 @@
 
         async function saveSettings(e) {
             e.preventDefault();
+            rememberCurrentApi();
             const payload = {
-                base_url: $('baseUrl').value.trim(),
+                base_url: effectiveBaseUrl(),
                 database: $('database').value.trim(),
                 param_name: $('paramName').value.trim() || 'dbname',
                 api_key_header: $('apiKeyHeader').value.trim() || 'X-API-Key',
@@ -1206,9 +1630,14 @@
                 timeout: parseInt($('timeout').value) || 30,
                 openai_model: $('openaiModel').value,
                 openai_base: $('openaiBase').value.trim() || 'https://api.openai.com/v1',
+                openai_providers: ($('openaiProviders') || {}).value || '',
                 name: $('configName').value.trim()
             };
 
+            if (!$('domainName') || !$('domainName').value.trim()) {
+                showToast('Domain Name is required (cannot be empty)', 'error');
+                return;
+            }
             if (!payload.base_url || !payload.database) {
                 showToast('Base URL and Database are required', 'error');
                 return;
@@ -1246,32 +1675,263 @@
             }
 
             const loadResult = data.load_result;
-            if (data.success && loadResult?.success) {
+            // Config is saved by server even if data couldn't load. `data.success`
+            // (saved) + `load_result` are distinct.
+            if (data.success) {
                 state.currentConfigId = data.config_id;
-                const recordCount = Number(loadResult.record_count || 0).toLocaleString();
-                $('configSaveResult').textContent = `Saved and loaded ${recordCount} records.`;
-                showToast('Configuration saved and data loaded', 'success');
+                state.currentDb = payload.database || state.currentDb;
                 loadConfigs();
-                await loadWelcomeData();
-                showScreen('welcome');
+                // `data.success` = CONFIG SAVED. Login (Step 2) does NOT depend on
+                // data load; it re-checks + reloads. powerbiapi/myomsapi can be slow.
+                if (loadResult?.success) {
+                    const recordCount = Number(loadResult.record_count || 0).toLocaleString();
+                    $('configSaveResult').textContent = `Saved and loaded ${recordCount} records.`;
+                    showToast('Configuration saved and data loaded', 'success');
+                } else {
+                    const loadError = loadResult?.error;
+                    const message = loadError
+                        ? `Configuration was saved, but data could not load: ${loadError}. You can still continue to login.`
+                        : (data.error || 'Saved; data not loaded yet. You can still continue to login.');
+                    $('configSaveResult').textContent = message;
+                    showToast(message, 'error');
+                }
+                // After API Settings, ALWAYS show login screen before continuing.
+                showScreen('login');
             } else {
-                const loadError = loadResult?.error;
-                const message = loadError
-                    ? `Configuration was saved, but data could not load: ${loadError}`
-                    : (data.error || 'Save failed');
-                $('configSaveResult').textContent = message;
-                showToast(message, 'error');
+                // Save itself failed (not just data load).
+                $('configSaveResult').textContent = data.error || 'Save failed';
+                showToast(data.error || 'Save failed', 'error');
             }
         }
 
         $('settingsForm').addEventListener('submit', saveSettings);
 
         // ============================================================
+        // Login screen (after API Settings; credentials verified server-side with myoms)
+        // ============================================================
+        async function handleLogin(e) {
+            e.preventDefault();
+            const userName = $('loginUserName').value.trim();
+            const userPws = $('loginUserPws').value;
+            if (!userName || !userPws) {
+                showToast('UserName and UserPws are required', 'error');
+                return;
+            }
+            // Verify credentials with myoms SERVER-SIDE. Nothing hardcoded; password never stored/kept.
+            // Payload { UserName, UserPws } is forwarded by our backend to myoms (txtUserName/txtUserPassword).
+            try {
+                const loginRes = await fetch('/api/login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ UserName: userName, UserPws: userPws })
+                });
+                const loginData = await loginRes.json().catch(() => ({ success: false }));
+                if (!loginRes.ok || !loginData.success) {
+                    showToast(loginData.detail || loginData.error || 'Login failed', 'error');
+                    return;
+                }
+            } catch (err) {
+                showToast('Login service error: ' + err.message, 'error');
+                return;
+            }
+            // Keep only the username in memory; NEVER keep the password; no local user session is created.
+            state.login = { UserName: userName };
+            // Fresh login: remove the OLD company's cached name everywhere first
+            // (state, hidden field, UI elements, browser storage). The config just
+            // saved for this domain/db (Save step before login) is the new login's
+            // config, so restore only its id; its name is re-derived below.
+            const savedConfigId = state.currentConfigId;
+            clearCompanyCache();
+            if (savedConfigId) state.currentConfigId = savedConfigId;
+            $('loginResult').textContent = '';
+
+            // After login, auto-detect which database + API this user is inside, then fetch data on that basis.
+            const base = effectiveBaseUrl();
+            const db = detectDbName(base);
+            const apiName = detectApiName(base);
+            state.detected = { database: db, api: apiName, base_url: base };
+            $('loginResult').textContent = `Detected db: ${db} · API: ${apiName}. Checking & fetching data…`;
+
+            const paramName = ($('paramName') && $('paramName').value.trim()) || 'dbname';
+            const probePayload = {
+                base_url: base,
+                database: db,
+                param_name: paramName,
+                api_key_header: ($('apiKeyHeader') && $('apiKeyHeader').value.trim()) || 'X-API-Key',
+                api_key_prefix: ($('apiKeyPrefix') && $('apiKeyPrefix').value) || '',
+                timeout: parseInt(($('timeout') && $('timeout').value)) || 30
+            };
+
+            let willFetch = false;
+            try {
+                // /api/config/test probes THIS exact API+db (no env override).
+                const testRes = await fetch('/api/config/test', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(probePayload)
+                });
+                const testData = await testRes.json().catch(() => ({ success: false }));
+                willFetch = !!(testData && testData.success);
+                if (willFetch) {
+                    $('loginResult').textContent = `Detected db: ${db} · API: ${apiName} · ${Number(testData.record_count || 0).toLocaleString()} records. Fetching…`;
+                } else {
+                    $('loginResult').textContent = `Detected db: ${db} · API: ${apiName} · probe failed: ${testData.error || 'unknown'}`;
+                }
+            } catch (err) {
+                $('loginResult').textContent = `Detected db: ${db} · API: ${apiName} · probe error: ${err.message}`;
+            }
+
+            if (willFetch) {
+                // Fetch/load data on this basis (chosen API + db; no silent env swap).
+                try {
+                    const ref = await fetch('/api/config/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+                    const refData = await ref.json().catch(() => ({}));
+                    if (!ref.ok || refData.success === false) showToast(refData.error || 'Data refresh failed', 'error');
+                } catch (err) {
+                    showToast(`Data refresh error: ${err.message}`, 'error');
+                }
+            }
+
+            showToast('Login successful', 'success');
+
+            // Company for THIS login comes from the domain just used — never
+            // from any cached/hidden field holding the previous company.
+            state.detected.company_name = companyFromDomain(base);
+
+            await loadWelcomeData();
+
+            // After login, show Select Company; clicking a company opens the chat panel.
+            const companies = await getCompanies();
+            renderCompanies(companies);
+            showScreen('selectCompany');
+        }
+
+        // Load companies the user has access to from the API (not hardcoded). One row per company.
+        async function getCompanies() {
+            try {
+                const res = await fetch('/api/configs', { cache: 'no-store' });
+                const data = await res.json();
+                const list = (data.configs || []).map(c => {
+                    const dr = c.date_range || {};
+                    return {
+                        Initial: c.database || c.id || '',
+                        CompanyName: c.name || c.domain_name || '',
+                        StartDate: c.StartDate ?? c['Start Date'] ?? dr.min ?? dr.start ?? '',
+                        EndDate: c.EndDate ?? c['End Date'] ?? dr.max ?? dr.end ?? '',
+                        // keep originals
+                        _raw: c
+                    };
+                });
+                // Include any companies already in state (e.g. current), without duplicating.
+                return list;
+            } catch (e) {
+                return [];
+            }
+        }
+
+        // Render one row per company; clicking a row opens chat.
+        function renderCompanies(companies) {
+            renderDbInfo();
+            const body = $('companyTableBody');
+            if (!body) return;
+            let list = (companies || []);
+            // Only the API-selected database — no extra db rows (e.g. no stray D000000001), no duplicates.
+            const d = state.detected || {};
+            const selDb = (d.database || '').trim().toLowerCase();
+            const selApi = (d.api || '').trim().toLowerCase();
+            list = list.filter(c => {
+                const ini = String(c.Initial ?? '').trim().toLowerCase();
+                // Strict: only the just-detected db. Rows from any other (old
+                // cached) company — or with no db — must not reach the UI.
+                return !selDb || ini === selDb;
+            });
+            // de-dupe identical rows
+            const seen = new Set();
+            list = list.filter(c => {
+                const key = [c.Initial, c.CompanyName].map(x => String(x ?? '').trim().toLowerCase()).join('|');
+                if (seen.has(key)) return false; seen.add(key); return true;
+            });
+            // After login, show ONLY the company detected for this login — never
+            // merge in old companies from the saved-configs cache.
+            const selCompany = (d.company_name || '').trim();
+            if (selDb && selCompany) {
+                const match = list.find(c => String(c.Initial ?? '').trim().toLowerCase() === selDb);
+                list = [match
+                    ? { ...match, CompanyName: selCompany }
+                    : { Initial: d.database, CompanyName: selCompany, StartDate: '', EndDate: '' }];
+            }
+            if (!list.length) {
+                body.innerHTML = `<tr><td colspan="4" style="text-align:center; color:#556;">No companies found.</td></tr>`;
+                renderCompanies._list = [];
+                return;
+            }
+            body.innerHTML = list.map((c, i) => `
+                <tr class="company-row" data-index="${i}" onclick="selectCompany(${i})" tabindex="0" role="button" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();selectCompany(${i});}">
+                    <td>${escapeHtml(c.Initial ?? '')}</td>
+                    <td>${escapeHtml(c.CompanyName || c['Company Name'] || '')}</td>
+                    <td>${escapeHtml(c.StartDate ?? c['Start Date'] ?? '')}</td>
+                    <td>${escapeHtml(c.EndDate ?? c['End Date'] ?? '')}</td>
+                </tr>
+            `).join('');
+            // stash current list for selection
+            renderCompanies._list = list;
+        }
+
+        // Show which database + API this is, from the selected API (not random).
+        // No company name here: it is shown once, in the table below (no repeat).
+        function renderDbInfo() {
+            const el = $('dbInfo');
+            if (!el) return;
+            const d = state.detected || {};
+            const db = d.database || (($('database') && $('database').value) || '').trim() || '—';
+            const api = d.api || '—';
+            el.innerHTML =
+                `<div><strong>Database Name:</strong> ${escapeHtml(db)}</div>` +
+                `<div><strong>API:</strong> ${escapeHtml(api)}</div>`;
+        }
+
+        function selectCompany(index) {
+            const list = renderCompanies._list || [];
+            const company = list[index];
+            if (!company) return;
+            state.currentCompany = company;
+            // Chat panel opens on company selection.
+            const nameEl = $('chatCompanyName');
+            if (nameEl) nameEl.textContent = company.CompanyName || company['Company Name'] || company.Initial || 'Company';
+            goToChat();
+        }
+
+        // Best-effort database name from dbname param or saved field.
+        function detectDbName(baseUrl) {
+            const fromField = ($('database') && $('database').value || '').trim();
+            if (fromField) return fromField;
+            try {
+                const u = new URL(baseUrl.includes('://') ? baseUrl : `http://${baseUrl}`);
+                const p = ($('paramName') && $('paramName').value.trim()) || 'dbname';
+                return u.searchParams.get(p) || u.searchParams.get('dbname') || '';
+            } catch (e) { return ''; }
+        }
+
+        // Human-readable API name from the endpoint path.
+        // Return the FULL API URL (scheme + host + path + query), e.g.
+        // https://powerbiapi.globaltechsolution.com.np/api/MasterList/AccountTransaction?dbname=AI00008301
+        function detectApiName(baseUrl) {
+            if (!baseUrl) return 'unknown';
+            const raw = baseUrl.includes('://') ? baseUrl : `http://${baseUrl}`;
+            try {
+                const u = new URL(raw);
+                // keep exactly as provided (scheme://host[:port]/path?query); only trim trailing slash on path
+                return raw.replace(/\/+(\?|#|$)/, '$1').replace(/\/+$/, '') || u.href || 'unknown';
+            } catch (e) { return raw || 'unknown'; }
+        }
+
+        // ============================================================
         // Welcome Screen
         // ============================================================
         async function loadWelcomeData() {
             try {
-                const res = await fetch('/api/data/summary');
+                // Query THIS login's config (never the server's cached current
+                // config, which may still be the previous company), uncached.
+                const summaryUrl = '/api/data/summary' + (state.currentConfigId ? '?config_id=' + encodeURIComponent(state.currentConfigId) : '');
+                const res = await fetch(summaryUrl, { cache: 'no-store' });
                 if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
                 const data = await res.json();
                 if (data.error) {
@@ -1343,6 +2003,7 @@
             activeChatId = null;
             currentMessages = [];
             renderSidebar();
+            saveUiState();
         }
 
         // Additive: suggested-questions list inside chat panel; click karke poochho.
@@ -1378,6 +2039,18 @@
             state.asOfDate = $('asOfDate').value;
         }
 
+        async function logout() {
+            try { await fetch('/api/logout', { method: 'POST' }); } catch (e) { /* session already gone: still leave locally */ }
+            state.login = null;
+            state.sessionId = '';
+            activeChatId = null;
+            try { localStorage.removeItem(UI_STATE_KEY); } catch (e) {}
+            clearCompanyCache();
+            renderSidebar();
+            showScreen('login');
+            showToast('Logged out', 'info');
+        }
+
         async function refreshData() {
             showToast('Refreshing data...', 'info');
             const res = await fetch('/api/config/refresh', { method: 'POST' });
@@ -1406,6 +2079,7 @@
             $('chatInput').value = '';
             $('chatInput').focus();
             renderSidebar();
+            saveUiState();
         }
 
         function showConfigSwitcher() {
@@ -1509,6 +2183,18 @@
             // Show typing indicator
             const typingId = showTyping();
 
+            // Bare export ("Export", "export as xlsx"): export the last table
+            // directly via /api/tools/export -- never through the LLM. That
+            // round-trip is what failed with provider 402 credit errors
+            // (prompt + tools + max_tokens pre-checked against credits).
+            const typedExportFormat = exportOnlyFormat(message);
+            if (typedExportFormat !== null) {
+                hideTyping(typingId);
+                await handleTypedExport(typedExportFormat);
+                input.focus();
+                return;
+            }
+
             // Additive: detect ledger/party name (GlDesc) — explicit setting wins,
             // otherwise pick it up from a pasted voucher JSON containing "GlDesc".
             let glDesc = (state.currentGlDesc || '').trim();
@@ -1544,7 +2230,10 @@
                     showToast(data.error, 'error');
                 } else {
                     state.sessionId = data.session_id;
-                    addMessage('assistant', data.answer, data.charts || [], data.kpis || []);
+                    addMessage('assistant', data.answer, data.charts || [], data.kpis || [], data.usage || null);
+                    updateProviderBadge(data.usage);
+                    // Server-side bare export also returns the file payload.
+                    if (data.export && data.export.content) saveExportDownload(data.export);
                 }
             } catch (err) {
                 hideTyping(typingId);
@@ -1579,6 +2268,40 @@
         function histLoad() { try { return JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]'); } catch (e) { return []; } }
         function histSave() { try { localStorage.setItem(HISTORY_KEY, JSON.stringify(historyChats)); } catch (e) {} }
 
+        // Persisted UI position: on browser refresh we reopen THIS chat on
+        // the chat screen instead of bouncing to login/initial pages.
+        const UI_STATE_KEY = 'chat_ui_state';
+        function saveUiState() {
+            try {
+                localStorage.setItem(UI_STATE_KEY, JSON.stringify({
+                    configId: state.currentConfigId || '',
+                    db: state.currentDb || '',
+                    sessionId: state.sessionId || '',
+                    chatId: activeChatId || null
+                }));
+            } catch (e) { /* storage unavailable */ }
+        }
+        function loadUiState() {
+            try { return JSON.parse(localStorage.getItem(UI_STATE_KEY) || 'null'); }
+            catch (e) { return null; }
+        }
+
+        // Recover history archived by a previous version (nothing is lost).
+        (function restoreArchivedHistory() {
+            try {
+                const archived = localStorage.getItem(HISTORY_KEY + '_archive');
+                if (!archived) return;
+                const saved = JSON.parse(archived);
+                if (Array.isArray(saved) && saved.length) {
+                    const known = new Set(historyChats.map(c => c && c.id));
+                    historyChats = historyChats.concat(saved.filter(c => c && c.id && !known.has(c.id)));
+                    histSave();
+                }
+                localStorage.removeItem(HISTORY_KEY + '_archive');
+                localStorage.removeItem('chat_history_scope_version');
+            } catch (e) { /* storage unavailable */ }
+        })();
+
         function chatTitle(messages) {
             const firstUser = messages.find(m => m.role === 'user' && (m.content || '').trim());
             const raw = (firstUser ? firstUser.content : 'New chat').replace(/\s+/g, ' ').trim();
@@ -1590,14 +2313,17 @@
             if (!activeChatId) activeChatId = 'chat-' + Date.now();
             let chat = historyChats.find(c => c.id === activeChatId);
             if (!chat) {
-                chat = { id: activeChatId, title: 'New chat', sessionId: state.sessionId || '', createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
+                chat = { id: activeChatId, configId: state.currentConfigId || '', db: state.currentDb || '', title: 'New chat', sessionId: state.sessionId || '', createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
                 historyChats.unshift(chat);
             }
+            chat.configId = chat.configId || state.currentConfigId || '';
+            chat.db = chat.db || state.currentDb || '';
             chat.messages = currentMessages.slice();
             chat.title = chatTitle(currentMessages);
             if (state.sessionId) chat.sessionId = state.sessionId;
             chat.updatedAt = Date.now();
             histSave();
+            saveUiState();
         }
 
         function toggleSidebar() {
@@ -1634,10 +2360,16 @@
             const el = $('chatHistory');
             if (!el) return;
             historyChats = historyChats.filter(c => c && typeof c === 'object' && c.id);
-            if (!historyChats.length) { el.innerHTML = '<div class="chat-history-empty">No chats yet. Start a new chat!</div>'; return; }
+            // History is isolated per API (config id). Chats saved before
+            // config ids were recorded fall back to the db match.
+            const scopeApi = state.currentConfigId || '';
+            const scopedChats = scopeApi
+                ? historyChats.filter(c => c.configId === scopeApi)
+                : historyChats.filter(c => !c.db || c.db === (state.currentDb || ''));
+            if (!scopedChats.length) { el.innerHTML = '<div class="chat-history-empty">No chats yet. Start a new chat!</div>'; return; }
 
             const q = (($('chatHistorySearch') || {}).value || '').trim().toLowerCase();
-            let chats = historyChats.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+            let chats = scopedChats.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
             if (q) chats = chats.filter(c => (c.title || '').toLowerCase().includes(q));
             if (!chats.length) { el.innerHTML = '<div class="chat-history-empty">No matching chats</div>'; return; }
 
@@ -1661,22 +2393,27 @@
         function openChat(id) {
             const chat = historyChats.find(c => c.id === id);
             if (!chat) return;
+            // Never open another API's (config) conversation.
+            if (chat.configId && state.currentConfigId && chat.configId !== state.currentConfigId) return;
+            if (chat.db && state.currentDb && chat.db !== state.currentDb) return;
             restoringChat = true;
             activeChatId = id;
             state.sessionId = chat.sessionId || '';
             currentMessages = chat.messages.slice();
             const container = $('chatMessages');
             container.innerHTML = '';
-            currentMessages.forEach(m => addMessage(m.role, m.content, m.charts || [], m.kpis || []));
+            currentMessages.forEach(m => addMessage(m.role, m.content, m.charts || [], m.kpis || [], m.usage || null));
             container.scrollTop = container.scrollHeight;
             restoringChat = false;
             renderSidebar();
+            saveUiState();
             // Rebuild server-side session so follow-ups keep context.
             fetch('/api/chat/restore', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     session_id: state.sessionId,
+                    config_id: state.currentConfigId || '',
                     messages: currentMessages
                         .filter(m => m.role === 'user' || m.role === 'assistant')
                         .map(m => ({ role: m.role, content: m.content }))
@@ -1702,7 +2439,24 @@
             return `<div class="kpi-grid">${cards}</div>`;
         }
 
-        function addMessage(role, content, charts = [], kpis = []) {
+        function tokenUsageHtml(usage) {
+            if (!usage || !(usage.calls > 0)) return '';
+            const fmt = (n) => Number(n || 0).toLocaleString();
+            const parts = [`⚡ ${fmt(usage.total_tokens)} tokens`, `in ${fmt(usage.prompt_tokens)}`, `out ${fmt(usage.completion_tokens)}`];
+            if (usage.provider) parts.push(`via ${usage.provider}`);
+            if (usage.model) parts.push(usage.model);
+            if (usage.cached) parts.push('cached');
+            return `<div class="token-usage" title="Is prompt me kitne tokens khaye">${escapeHtml(parts.join(' · '))}</div>`;
+        }
+
+        function updateProviderBadge(usage) {
+            const badge = $('providerBadge');
+            if (!badge || !usage || !usage.provider) return;
+            badge.textContent = `Provider: ${usage.provider}${usage.model ? ' · ' + usage.model : ''}`;
+            badge.title = 'LLM provider serving this chat — errors (401/402/429/5xx) par auto-switch hota hai';
+        }
+
+        function addMessage(role, content, charts = [], kpis = [], usage = null) {
             const container = $('chatMessages');
             const div = document.createElement('div');
             div.className = `message ${role}`;
@@ -1716,6 +2470,7 @@
                 <div class="content">
                     <div class="meta">${role === 'user' ? 'You' : 'Assistant'} · ${time}</div>
                     <div class="text">${rendered}</div>
+                    ${role === 'assistant' ? tokenUsageHtml(usage) : ''}
                     <div class="message-actions" role="menu" aria-label="Message actions">
                         ${role === 'assistant' ? `
                             <button class="btn btn-ghost btn-sm" onclick="exportLastTable()"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg> Export</button>
@@ -1732,7 +2487,7 @@
 
             // Record into chat history sidebar (skip while restoring a saved chat).
             if (!restoringChat && (role === 'user' || role === 'assistant')) {
-                currentMessages.push({ role, content, charts: Array.isArray(charts) ? charts : [], kpis: Array.isArray(kpis) ? kpis : [] });
+                currentMessages.push({ role, content, charts: Array.isArray(charts) ? charts : [], kpis: Array.isArray(kpis) ? kpis : [], ...(usage ? { usage } : {}) });
                 syncActiveChat();
                 renderSidebar();
             }
@@ -1780,6 +2535,8 @@
             return `<div class="chart-grid">${charts.map(renderChart).join('')}</div>`;
         }
 
+        let chartSeq = 0;
+
         function renderChart(chart) {
             if (!chart || typeof chart !== 'object') return '';
             const type = String(chart.type || chart.chart_type || 'bar').toLowerCase();
@@ -1800,8 +2557,30 @@
             const baseY = padTop + plotH - ((0 - minValue) / span) * plotH;
             const n = Math.max(labels.length, ...series.map(s => s.data.length), 1);
 
+            const gid = ++chartSeq;
+            const seriesColor = (si) => `hsl(${si * 70 + 210},70%,45%)`;
+            const gradDefs = series.map((s, si) => `
+                <linearGradient id="cg${gid}s${si}" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="hsl(${si * 70 + 210},85%,62%)"/>
+                    <stop offset="100%" stop-color="hsl(${si * 70 + 210},70%,42%)"/>
+                </linearGradient>`).join('');
+            const fmtAxis = (v) => {
+                const a = Math.abs(v);
+                if (a >= 1e6) return (v / 1e6).toFixed(1).replace(/\.0$/, '') + 'M';
+                if (a >= 1e3) return (v / 1e3).toFixed(1).replace(/\.0$/, '') + 'k';
+                return String(Math.round(v * 10) / 10);
+            };
+            const gridLines = [0.25, 0.5, 0.75, 1].map(f => {
+                const gy = padTop + plotH - f * plotH;
+                const gval = minValue + f * span;
+                return `<line class="grid-line" x1="${padLeft}" y1="${gy.toFixed(1)}" x2="${width - padRight}" y2="${gy.toFixed(1)}"/><text class="axis-label" x="${padLeft - 6}" y="${(gy + 3).toFixed(1)}" text-anchor="end">${fmtAxis(gval)}</text>`;
+            }).join('');
+            const legend = series.length > 1
+                ? `<div class="chart-legend">${series.map((s, si) => `<span class="lg-item"><span class="lg-dot" style="background:${seriesColor(si)}"></span>${escapeHtml(s.name)}</span>`).join('')}</div>`
+                : '';
+
             const title = `<div class="chart-title">${escapeHtml(chart.title || 'Chart')}</div>`;
-            const zeroLine = `<line x1="${padLeft}" y1="${baseY}" x2="${width - padRight}" y2="${baseY}" stroke="currentColor" opacity="0.25"/>`;
+            const zeroLine = `<line class="zero-line" x1="${padLeft}" y1="${baseY}" x2="${width - padRight}" y2="${baseY}"/>`;
 
             let body = '';
             if (type === 'pie') {
@@ -1819,7 +2598,7 @@
                     const x1 = cx + r * Math.cos(angle), y1 = cy + r * Math.sin(angle);
                     const x2 = cx + r * Math.cos(a2), y2 = cy + r * Math.sin(a2);
                     const large = frac > 0.5 ? 1 : 0;
-                    slices.push(`<path d="M ${cx} ${cy} L ${x1.toFixed(1)} ${y1.toFixed(1)} A ${r} ${r} 0 ${large} 1 ${x2.toFixed(1)} ${y2.toFixed(1)} Z" fill="${colors(idx)}"><title>${escapeAttr(item.label)} ${item.v}</title></path>`);
+                    slices.push(`<path class="slice" d="M ${cx} ${cy} L ${x1.toFixed(1)} ${y1.toFixed(1)} A ${r} ${r} 0 ${large} 1 ${x2.toFixed(1)} ${y2.toFixed(1)} Z" fill="${colors(idx)}"><title>${escapeAttr(item.label)} ${item.v}</title></path>`);
                     angle = a2;
                 });
                 body = slices.join('');
@@ -1840,8 +2619,13 @@
                         return `${x.toFixed(1)},${y.toFixed(1)}`;
                     }).join(' ');
                     const stroke = `hsl(${si * 70 + 210},70%,45%)`;
-                    const area = type === 'area' ? `<polygon points="${padLeft},${baseY} ${points} ${padLeft + plotW},${baseY}" fill="${stroke}" opacity="0.18"/>` : '';
-                    return `${area}<polyline points="${points}" fill="none" stroke="${stroke}" stroke-width="2"/>`;
+                    const area = type === 'area' ? `<polygon class="area-fill" points="${padLeft},${baseY} ${points} ${padLeft + plotW},${baseY}" fill="${stroke}" opacity="0.18"/>` : '';
+                    const dots = s.data.map((v, i) => {
+                        const dx = padLeft + (n <= 1 ? plotW / 2 : (i / (n - 1)) * plotW);
+                        const dy = padTop + plotH - ((v - minValue) / span) * plotH;
+                        return `<circle class="pt" cx="${dx.toFixed(1)}" cy="${dy.toFixed(1)}" r="2.6" fill="${stroke}"><title>${escapeAttr(s.name)} ${escapeAttr(labels[i] || '')} ${v}</title></circle>`;
+                    }).join('');
+                    return `${area}<polyline class="series-line" points="${points}" fill="none" stroke="${stroke}" stroke-width="2.5"/>${dots}`;
                 }).join('');
             } else {
                 const groupW = plotW / n;
@@ -1852,8 +2636,11 @@
                     const y1 = padTop + plotH - ((v - minValue) / span) * plotH;
                     const top = Math.min(y0, y1);
                     const h = Math.max(1, Math.abs(y1 - y0));
-                    const fill = `hsl(${si * 70 + 210},70%,45%)`;
-                    return `<rect x="${x.toFixed(1)}" y="${top.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" fill="${fill}"><title>${escapeAttr(s.name)} ${escapeAttr(labels[i] || '')} ${v}</title></rect>`;
+                    const rx = Math.min(4, barW / 3).toFixed(1);
+                    const valLabel = n <= 14
+                        ? `<text class="bar-value" x="${(x + barW / 2).toFixed(1)}" y="${(v >= 0 ? top - 4 : top + h + 12).toFixed(1)}" text-anchor="middle">${fmtAxis(v)}</text>`
+                        : '';
+                    return `<rect class="bar" rx="${rx}" x="${x.toFixed(1)}" y="${top.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" fill="url(#cg${gid}s${si})"><title>${escapeAttr(s.name)} ${escapeAttr(labels[i] || '')} ${v}</title></rect>${valLabel}`;
                 }).join('')).join('');
             }
 
@@ -1870,8 +2657,10 @@
             return `
                 <div class="chart" data-chart-type="${escapeAttr(type)}">
                     ${title}
+                    ${legend}
                     <svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" role="img" aria-label="${escapeAttr(chart.title || 'Chart')}">
-                        ${zeroLine}${body}${labelHtml}
+                        <defs>${gradDefs}</defs>
+                        ${gridLines}${zeroLine}${body}${labelHtml}
                     </svg>
                     ${chart.show_table === false ? '' : `<div class="table-wrapper"><table><thead><tr>${tableHead}</tr></thead><tbody>${tableRows}</tbody></table></div>`}
                 </div>
@@ -1932,7 +2721,14 @@
             const lines = text.split('\n');
             const out = [];
             let i = 0;
-            const isRow = (l) => { const s = l.trim(); return s.startsWith('|') && (s.match(/\|/g) || []).length >= 2; };
+            let activeMeta = null;
+            const decodeReportMeta = (token) => {
+                try {
+                    const binary = atob(token);
+                    const bytes = Uint8Array.from(binary, ch => ch.charCodeAt(0));
+                    return JSON.parse(new TextDecoder('utf-8').decode(bytes));
+                } catch (e) { return null; }
+            };            const isRow = (l) => { const s = l.trim(); return s.startsWith('|') && (s.match(/\|/g) || []).length >= 2; };
             const isSep = (l) => {
                 const s = l.trim().replace(/^\|/, '').replace(/\|$/, '').trim();
                 if (!s) return false;
@@ -1940,20 +2736,66 @@
             };
             const splitCells = (l) => l.trim().replace(/^\|/, '').replace(/\|\s*$/, '').split('|').map(c => c.trim());
             while (i < lines.length) {
+                const metaLine = lines[i].trim();
+                if (metaLine.startsWith('@@REPORT_META@@')) {
+                    const token = metaLine.slice('@@REPORT_META@@'.length);
+                    const decoded = decodeReportMeta(token);
+                    activeMeta = decoded ? { token, obj: decoded, used: false } : null;
+                    i++;
+                    continue;
+                }
                 if (isRow(lines[i]) && i + 1 < lines.length && isSep(lines[i + 1])) {
                     const headerCells = splitCells(lines[i]);
                     let j = i + 2;
                     const bodyRows = [];
                     while (j < lines.length && isRow(lines[j])) { bodyRows.push(splitCells(lines[j])); j++; }
                     if (bodyRows.length > 0) {
-                        const headerHtml = headerCells.map(c => `<th>${c}</th>`).join('');
+                        // Column alignment: explicit `:` markers win; otherwise a
+                        // column whose body cells are all numeric is right-aligned.
+                        // The SAME class is applied to the header and every cell so
+                        // header and rows always line up.
+                        const sepCells = splitCells(lines[i + 1]);
+                        // reduce, not Math.max(...spread): complete tables can have 100k+ rows
+                        const colCount = bodyRows.reduce((m, r) => Math.max(m, r.length), headerCells.length);
+                        const colAlign = [];
+                        for (let c = 0; c < colCount; c++) {
+                            const sep = (sepCells[c] || '').trim();
+                            if (sep.startsWith(':') && sep.endsWith(':')) { colAlign.push('center'); continue; }
+                            if (sep.endsWith(':')) { colAlign.push('right'); continue; }
+                            if (sep.startsWith(':')) { colAlign.push('left'); continue; }
+                            const values = bodyRows.map(r => (r[c] || '').trim()).filter(v => v !== '');
+                            const allNum = values.length > 0 && values.every(v => /^-?[\d,]+\.?\d*$/.test(v.replace(/,/g, '')));
+                            colAlign.push(allNum ? 'right' : 'center');
+                        }
+                        const headerHtml = headerCells.map((c, idx) => {
+                            const al = colAlign[idx] || 'center';
+                            return `<th class="align-${al}">${c}</th>`;
+                        }).join('');
+                        // Grouped column headings (e.g. Description / Opening /
+                        // Period / Closing) come from the report metadata and are
+                        // only drawn when their spans match this table exactly.
+                        let groupHtml = '';
+                        const metaObj = activeMeta && activeMeta.obj;
+                        if (metaObj && !activeMeta.used && Array.isArray(metaObj.grouped_headers)) {
+                            const groups = metaObj.grouped_headers.filter(g => g && Number(g.span) > 0);
+                            if (groups.length && groups.reduce((s, g) => s + Number(g.span), 0) === headerCells.length) {
+                                groupHtml = '<tr class="group-header">' + groups.map(g =>
+                                    `<th colspan="${Number(g.span)}">${g.label || ''}</th>`
+                                ).join('') + '</tr>';
+                                activeMeta.used = true;
+                            }
+                        }
                         const rowsHtml = bodyRows.map(cells =>
-                            '<tr>' + cells.map(c => {
+                            '<tr>' + cells.map((c, idx) => {
+                                const al = colAlign[idx] || 'center';
                                 const isNum = /^-?[\d,]+\.?\d*$/.test(c.replace(/,/g, ''));
-                                return `<td class="${isNum ? 'number' : ''}">${c}</td>`;
+                                // `number` only in right-aligned columns: header and
+                                // cells always keep the SAME alignment per column.
+                                return `<td class="align-${al}${isNum && al === 'right' ? ' number' : ''}">${c}</td>`;
                             }).join('') + '</tr>'
                         ).join('');
-                        out.push(`<div class="table-wrapper"><div class="table-search"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><input type="text" placeholder="Search table..." oninput="filterTable(this)"></div><table><thead><tr>${headerHtml}</tr></thead><tbody>${rowsHtml}</tbody></table></div>`);
+                        const metaAttr = activeMeta ? ` data-report-meta="${activeMeta.token}"` : '';
+                        out.push(`<div class="table-wrapper"${metaAttr}><div class="table-search"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><input type="text" placeholder="Search table..." oninput="filterTable(this)"><button type="button" class="table-export-btn" title="Download this table as Excel" onclick="exportTableDirect(this, 'xlsx')">Excel</button><button type="button" class="table-export-btn" title="Download this table as PDF" onclick="exportTableDirect(this, 'pdf')">PDF</button></div><table><thead>${groupHtml}<tr>${headerHtml}</tr></thead><tbody>${rowsHtml}</tbody></table></div>`);
                         i = j;
                         continue;
                     }
@@ -1965,7 +2807,7 @@
         }
 
         function makeTableSortable(table) {
-            const headers = table.querySelectorAll('th');
+            const headers = table.querySelectorAll('thead tr:last-child th');
             headers.forEach((th, idx) => {
                 th.style.cursor = 'pointer';
                 th.addEventListener('click', () => sortTable(table, idx, th));
@@ -1985,7 +2827,7 @@
             th.classList.toggle('sorted-desc', !isAsc);
 
             // Remove sort from other headers
-            table.querySelectorAll('th').forEach(h => {
+            table.querySelectorAll('thead tr:last-child th').forEach(h => {
                 if (h !== th) { h.classList.remove('sorted-asc', 'sorted-desc'); }
             });
 
@@ -2023,17 +2865,24 @@
         // ============================================================
         // Export
         // ============================================================
-        function exportLastTable() {
-            // Find last assistant message with table
+        function lastTableData() {
+            // Data rows of the last assistant table on screen, or null.
+            // `state.lastTableReport` carries its company/period headings so
+            // typed exports keep the same professional report metadata.
+            state.lastTableReport = null;
             const messages = $('chatMessages').querySelectorAll('.message.assistant');
-            let tableData = null;
             for (let i = messages.length - 1; i >= 0; i--) {
                 const table = messages[i].querySelector('table');
                 if (table) {
-                    tableData = extractTableData(table);
-                    break;
+                    state.lastTableReport = tableReportMeta(table);
+                    return extractTableData(table);
                 }
             }
+            return null;
+        }
+
+        function exportLastTable() {
+            const tableData = lastTableData();
             if (tableData) {
                 state.lastTableData = tableData;
                 $('modalExport').classList.add('visible');
@@ -2043,7 +2892,7 @@
         }
 
         function extractTableData(table) {
-            const headers = Array.from(table.querySelectorAll('thead th')).map(th => th.textContent.trim());
+            const headers = Array.from(table.querySelectorAll('thead tr:last-child th')).map(th => th.textContent.trim());
             const rows = Array.from(table.querySelectorAll('tbody tr')).filter(r => r.style.display !== 'none');
             return rows.map(row => {
                 const obj = {};
@@ -2054,40 +2903,106 @@
             });
         }
 
+        function tableReportMeta(table) {
+            // Report heading/metadata attached by renderMarkdownTables; used so
+            // Excel/PDF/Word exports keep company, period and grouped headings.
+            const raw = table?.closest('.table-wrapper')?.dataset.reportMeta;
+            if (!raw) return null;
+            try {
+                const binary = atob(raw);
+                const bytes = Uint8Array.from(binary, ch => ch.charCodeAt(0));
+                return JSON.parse(new TextDecoder('utf-8').decode(bytes));
+            } catch (e) { return null; }
+        }
+
+        // Mirror of the server-side _export_only_format: null = not a bare
+        // export (send it to chat as usual), '' = bare export with no format
+        // named, otherwise the canonical format to download directly.
+        function exportOnlyFormat(message) {
+            const aliases = { excel: 'xlsx', xlsx: 'xlsx', csv: 'csv', pdf: 'pdf', word: 'docx', docx: 'docx', pptx: 'pptx', powerpoint: 'pptx' };
+            const filler = new Set(['please', 'pls', 'plzz', 'this', 'that', 'it', 'the', 'a', 'an', 'as', 'in', 'me', 'mein', 'to', 'ko', 'karo', 'kar', 'kardo', 'karna', 'do', 'de', 'diya', 'bana', 'banao', 'bhi', 'hai', 'chahiye', 'yes', 'haan', 'now', 'upar', 'wala', 'wali', 'current', 'last', 'above', 'is', 'table', 'report', 'result', 'data', 'file', 'format', 'convert', 'converted', 'save', 'download', 'export']);
+            const tokens = String(message || '').toLowerCase().match(/[a-z0-9]+/g) || [];
+            if (!tokens.length || tokens.length > 12) return null;
+            if (!tokens.some(t => t === 'export' || t === 'download' || aliases[t])) return null;
+            if (tokens.some(t => !filler.has(t) && !aliases[t])) return null;
+            const named = tokens.find(t => aliases[t]);
+            return named ? aliases[named] : '';
+        }
+
+        function saveExportDownload(exported) {
+            const byteChars = atob(exported.content);
+            const byteArray = new Uint8Array(byteChars.length);
+            for (let i = 0; i < byteChars.length; i++) byteArray[i] = byteChars.charCodeAt(i);
+            const blob = new Blob([byteArray], { type: getMimeType(exported.format) });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = exported.filename;
+            a.click();
+            URL.revokeObjectURL(url);
+        }
+
+        // Quick Excel/PDF download buttons rendered in each table's toolbar.
+        async function exportTableDirect(btn, format) {
+            const table = btn.closest('.table-wrapper')?.querySelector('table');
+            if (!table) return;
+            const tableData = extractTableData(table);
+            if (!tableData.length) {
+                showToast('No rows to export', 'warning');
+                return;
+            }
+            await downloadExportedTable(tableData, format, tableReportMeta(table));
+        }
+
+        // Direct export via /api/tools/export; no LLM involved.
+        async function downloadExportedTable(tableData, format, report) {
+            showToast(`Exporting as ${format.toUpperCase()}...`, 'info');
+            try {
+                const payload = { data: tableData, format };
+                if (report) payload.report = report;
+                const toolRes = await fetch('/api/tools/export', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                const toolData = await toolRes.json();
+                if (toolData.success && toolData.data?.content) {
+                    saveExportDownload(toolData.data);
+                    showToast(`Exported as ${format.toUpperCase()}`, 'success');
+                    return true;
+                }
+                showToast(toolData.error || 'Export failed', 'error');
+            } catch (err) {
+                showToast('Export failed', 'error');
+            }
+            return false;
+        }
+
+        // Typed bare export: a format was named -> download it now;
+        // no format named -> open the same format chooser as the button.
+        async function handleTypedExport(format) {
+            const tableData = lastTableData();
+            if (!tableData) {
+                addMessage('assistant', 'No table to export yet. Ask for a report or table first, then type Export — or use the Export button under a result.');
+                showToast('No table found in recent messages', 'warning');
+                return;
+            }
+            state.lastTableData = tableData;
+            if (!format) {
+                $('modalExport').classList.add('visible');
+                return;
+            }
+            if (await downloadExportedTable(tableData, format, state.lastTableReport)) {
+                addMessage('assistant', `Exported as ${format.toUpperCase()}.`);
+            }
+        }
+
         $('exportOptions').addEventListener('click', async (e) => {
             const option = e.target.closest('.export-option');
             if (!option || !state.lastTableData) return;
 
-            const format = option.dataset.format;
-            showToast(`Exporting as ${format.toUpperCase()}...`, 'info');
-
             // Use the export_table tool directly; do not send export requests through the LLM.
-            const toolRes = await fetch('/api/tools/export', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ data: state.lastTableData, format })
-            });
-            const toolData = await toolRes.json();
-
-            if (toolData.success && toolData.data?.content) {
-                const byteChars = atob(toolData.data.content);
-                const byteNumbers = new Array(byteChars.length);
-                for (let i = 0; i < byteChars.length; i++) {
-                    byteNumbers[i] = byteChars.charCodeAt(i);
-                }
-                const byteArray = new Uint8Array(byteNumbers);
-                const blob = new Blob([byteArray], { type: getMimeType(format) });
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = toolData.data.filename;
-                a.click();
-                URL.revokeObjectURL(url);
-                showToast(`Exported as ${format.toUpperCase()}`, 'success');
-            } else {
-                showToast(toolData.error || 'Export failed', 'error');
-            }
-
+            await downloadExportedTable(state.lastTableData, option.dataset.format, state.lastTableReport);
             closeModal(null, 'modalExport');
         });
 
@@ -2254,24 +3169,63 @@
             renderSidebar();
             try { if (localStorage.getItem('sidebar_collapsed') === '1') $('screenChat').classList.add('sidebar-collapsed'); } catch (e) {}
             loadConfigs();
+            renderApiOptions();
 
-            // Check if data already loaded
-            const res = await fetch('/api/config/current');
-            const config = await res.json();
+            // Check if data already loaded (session expired ho to init toote
+            // bina login screen par jao; warna normal flow).
+            let config = {};
+            try {
+                const res = await fetch('/api/config/current');
+                if (res.ok) config = await res.json();
+                else showScreen('login');
+            } catch (e) { config = {}; }
             const api = config.api || {};
             const openai = config.openai || {};
-            $('baseUrl').value = api.base_url || '';
+            $('baseUrl').value = api.base_url || `https://${DEFAULT_DOMAIN}`;
+            // Leave domain name empty for the user to enter (text input; any domain accepted).
+            const domainSel = $('domainName');
+            if (domainSel) domainSel.value = '';
             $('database').value = api.database || '';
             $('paramName').value = api.param_name || 'dbname';
             $('apiKeyHeader').value = api.api_key_header || 'X-API-Key';
             $('apiKeyPrefix').value = api.api_key_prefix || '';
             $('timeout').value = api.timeout || 30;
-            $('configName').value = config.name || '';
-            const companyInput = $('configCompanyInput');
-            if (companyInput) companyInput.value = config.name || '';
+            // Do NOT carry the previous company's cached name into a fresh
+            // session: the name is derived from the entered/detected domain.
+            $('configName').value = '';
             $('openaiModel').value = openai.model || 'gpt-4o-mini';
             $('openaiBase').value = openai.base_url || 'https://api.openai.com/v1';
+            const provTa = $('openaiProviders');
+            if (provTa) {
+                // providers[0] is the primary (Model/Base fields above); list the extras.
+                const provs = (openai.providers || []).slice(1);
+                provTa.value = provs.map(p => [p.name || '', p.base_url || '', p.model || '', ''].join(' | ')).join('\n');
+            }
+            const provBadgeInit = $('providerBadge');
+            if (provBadgeInit && (openai.providers || []).length > 1) {
+                provBadgeInit.textContent = `Providers: ${(openai.providers || []).length} (auto-switch)`;
+            }
             updateFinalUrl();
+
+            // Track the active config/db and attach older untagged chats to it
+            // once, so saved history is never lost (new chats are tagged per db).
+            state.currentConfigId = config.id || state.currentConfigId;
+            state.currentDb = api.database || state.currentDb;
+            let histMigrated = false;
+            // Legacy chats carry a config id: map it back to that config's db.
+            const idToDb = {};
+            try {
+                const cfgList = await fetch('/api/configs', { cache: 'no-store' }).then(r => r.json());
+                (cfgList.configs || []).forEach(c => { if (c.id && c.database) idToDb[c.id] = c.database; });
+            } catch (e) { /* fall back to current db below */ }
+            historyChats.forEach(c => {
+                if (!c) return;
+                if (!c.configId && config.id) { c.configId = config.id; histMigrated = true; }
+                if (!c.db && c.configId && idToDb[c.configId]) { c.db = idToDb[c.configId]; histMigrated = true; }
+                if (!c.db && state.currentDb) { c.db = state.currentDb; histMigrated = true; }
+            });
+            if (histMigrated) histSave();
+            renderSidebar();
 
             if (config.record_count > 0) {
                 // Remember the loaded config, but always open on the API Settings screen first.
@@ -2279,6 +3233,22 @@
             } else if (api.base_url && api.database) {
                 showToast('No company data is loaded yet. Test the API connection, then save again.', 'warning');
             }
+
+            // Browser refresh while chatting: stay on the SAME chat screen
+            // with the SAME conversation — no login/initial page bounce.
+            try {
+                const savedUi = loadUiState();
+                if (savedUi && savedUi.chatId && config.record_count > 0) {
+                    if (savedUi.configId) state.currentConfigId = savedUi.configId;
+                    if (savedUi.db) state.currentDb = savedUi.db;
+                    state.sessionId = savedUi.sessionId || '';
+                    state.asOfDate = new Date().toISOString().split('T')[0];
+                    if ($('asOfDate')) $('asOfDate').value = state.asOfDate;
+                    if (config.name) $('chatCompanyName').textContent = config.name;
+                    showScreen('chat');
+                    openChat(savedUi.chatId);
+                }
+            } catch (e) { /* fall through to the normal first-run flow */ }
 
             // Auto-resize textarea
             $('chatInput').addEventListener('input', function() {

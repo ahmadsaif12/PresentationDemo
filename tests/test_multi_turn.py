@@ -32,7 +32,7 @@ async def test_session_persistence(monkeypatch, config):
     r2 = await app.chat(app.ChatMessage(message="Which party has the highest?", session_id=sid, config_id="default", as_of_date="2024-12-31"))
     assert r2["session_id"] == sid
     # session history carried across turns
-    history = app.chat_sessions[sid]
+    history = app.chat_sessions[f"default:{sid}"]
     contents = [m["content"] for m in history]
     assert any("party balances" in c.lower() for c in contents)
     assert any("highest" in c.lower() for c in contents)
@@ -56,7 +56,7 @@ async def test_context_carried_between_turns(monkeypatch, config):
     r1 = await app.chat(app.ChatMessage(message="What is the total sales?", session_id="", config_id="default"))
     sid = r1["session_id"]
     await app.chat(app.ChatMessage(message="What about purchases?", session_id=sid, config_id="default"))
-    contents = [m["content"] for m in app.chat_sessions[sid]]
+    contents = [m["content"] for m in app.chat_sessions[f"default:{sid}"]]
     assert any("total sales" in c.lower() for c in contents)
     assert any("purchases" in c.lower() for c in contents)
 

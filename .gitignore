@@ -6,6 +6,10 @@
 # Settings (contains API keys)
 settings.json
 
+# Local session/login secrets (auto-generated, must stay private)
+.session_secret
+.login_password
+
 # Python
 __pycache__/
 *.py[cod]
