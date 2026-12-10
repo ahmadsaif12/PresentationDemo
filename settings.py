@@ -32,12 +32,30 @@ class ApiSettings(BaseModel):
         return v
 
 
+class OpenAIProvider(BaseModel):
+    """One extra LLM provider in the auto-switch chain (any OpenAI-compatible API)."""
+    name: str = Field(default="", description="Display name, e.g. OpenRouter")
+    api_key: str = Field(default="", description="API key (server-side only)")
+    base_url: str = Field(default="https://api.openai.com/v1", description="Base URL")
+    model: str = Field(default="gpt-4o-mini", description="Model to use on this provider")
+    strong_model: str = Field(default="gpt-4o", description="Stronger model on this provider")
+
+
 class OpenAISettings(BaseModel):
     """OpenAI API settings."""
     api_key: str = Field(default="", description="OpenAI API key")
     model: str = Field(default="gpt-4o-mini", description="Model to use")
     base_url: str = Field(default="https://api.openai.com/v1", description="OpenAI API base URL")
     strong_model: str = Field(default="gpt-4o", description="Stronger model for complex tasks")
+    name: str = Field(default="", description="Display name of the primary provider")
+    providers: list[OpenAIProvider] = Field(
+        default_factory=list,
+        description="Extra providers tried in order when the primary fails (auto-switch failover)",
+    )
+    auto_switch: bool = Field(
+        default=True,
+        description="Automatically switch to the next provider on 401/402/429/5xx/timeout errors",
+    )
 
 
 class AppSettings(BaseModel):
@@ -67,6 +85,31 @@ class CompanyConfig(BaseModel):
     record_count: int = Field(default=0, description="Number of records loaded")
     date_range: dict = Field(default_factory=dict, description="Min/max dates in data")
     distinct_counts: dict = Field(default_factory=dict, description="Distinct counts for key columns")
+
+
+def _registrable_domain(url: str) -> str:
+    """Bare registrable domain name from a URL/host; strips api subdomains. Falls back to globaltechsolution.com.np."""
+    default = 'globaltechsolution.com.np'
+    if not url:
+        return default
+    try:
+        host = urlsplit(url if '://' in url else f'http://{url}').hostname or ''
+    except Exception:
+        host = ''
+    host = host.strip().lower()
+    if not host:
+        return default
+    for prefix in ('powerbiapi.', 'myomsapi.', 'myoms.', 'api.', 'www.'):
+        if host.startswith(prefix):
+            host = host[len(prefix):]
+            break
+    return host or default
+
+
+def company_from_domain(url: str) -> str:
+    """Company name derived from domain: registrable domain's first label (e.g. globaltechsolution.com.np -> globaltechsolution)."""
+    reg = _registrable_domain(url)
+    return reg.split('.')[0] or reg
 
 
 class SettingsManager:
@@ -103,8 +146,13 @@ class SettingsManager:
             self._migrate_from_env()
 
     def _migrate_from_env(self) -> None:
-        """Migrate settings from .env file."""
-        base_url = os.getenv('DATA_API_URL', '')
+        """Migrate settings from .env file.
+
+        `DATA_API_URL` is intentionally NOT read; API base URLs come from the
+        central `api_registry` + saved `settings.json` `api.base_url`.
+        Secrets (DATA_API_KEY*) are still read server-side.
+        """
+        base_url = ''
         api_key = os.getenv('DATA_API_KEY', '')
         api_key_header = os.getenv('DATA_API_KEY_HEADER', 'X-API-Key')
         api_key_prefix = os.getenv('DATA_API_KEY_PREFIX', '')
@@ -157,6 +205,11 @@ class SettingsManager:
         self.settings_file.parent.mkdir(parents=True, exist_ok=True)
         with open(self.settings_file, 'w', encoding='utf-8') as f:
             json.dump(data, f, indent=2, ensure_ascii=False)
+        # settings.json can hold API keys: keep it private to the owner.
+        try:
+            os.chmod(self.settings_file, 0o600)
+        except OSError:
+            pass
 
     def get_current(self) -> CompanyConfig:
         """Get the currently selected configuration."""
@@ -182,9 +235,19 @@ class SettingsManager:
         return False
 
     def add_config(self, config: CompanyConfig) -> str:
-        """Add a new configuration."""
+        """Add a new configuration. Reuse an existing identical one (same name+api+db) to avoid duplicates."""
         if not config.id:
             config.id = self._generate_id(config.name)
+        # Dedupe: if an identical config already exists, update it in place instead of adding again.
+        for existing in self.configs.values():
+            if (existing.name.strip().lower() == (config.name or '').strip().lower()
+                    and (existing.api.base_url or '').strip().lower() == (config.api.base_url or '').strip().lower()
+                    and (existing.api.database or '').strip().lower() == (config.api.database or '').strip().lower()):
+                existing.name = config.name or existing.name
+                existing.api = config.api
+                existing.openai = config.openai
+                self.save()
+                return existing.id
         # Ensure unique ID
         base_id = config.id
         counter = 1
@@ -216,20 +279,44 @@ class SettingsManager:
             return True
         return False
 
+    def clear(self) -> None:
+        """Delete ALL configurations (removes the auto 'default' too)."""
+        self.configs = {}
+        self.current_config_id = ""
+        self.save()
+
     def list_configs(self) -> list[dict]:
-        """List all configurations for UI."""
-        return [
-            {
+        """List all configurations for UI. No duplicate rows; company name is not a db name or URL."""
+        out: list[dict] = []
+        seen: set = set()
+        for config in self.configs.values():
+            # Hide the built-in auto-created "default" company.
+            if config.id == 'default':
+                continue
+            if (config.name or '').strip().lower() in ('default', 'default company'):
+                continue
+            db = (config.api.database or '').strip()
+            base = (config.api.base_url or '').strip()
+            # Company name: user-added name if present; else derived from domain. Never a db name/URL.
+            raw_name = (config.name or '').strip()
+            name = raw_name or company_from_domain(base)
+            if name == db or name == base or '://' in name or name == _registrable_domain(base):
+                name = company_from_domain(base)
+            key = (name.lower(), base.lower(), db.lower())
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({
                 'id': config.id,
-                'name': config.name or config.id,
-                'api_base_url': config.api.base_url,
-                'database': config.api.database,
+                'name': name,
+                'domain_name': _registrable_domain(base),
+                'database': db,
                 'record_count': config.record_count,
+                'date_range': config.date_range,
                 'last_refreshed': config.last_refreshed,
                 'is_current': config.id == self.current_config_id
-            }
-            for config in self.configs.values()
-        ]
+            })
+        return out
 
     def _generate_id(self, name: str) -> str:
         """Generate a unique ID from name."""
@@ -242,6 +329,9 @@ class SettingsManager:
             config = self.get_current()
 
         base = config.api.base_url.rstrip('/')
+        # Any URL is accepted; assume http:// when no scheme is given.
+        if base and '://' not in base:
+            base = f'http://{base}'
         db = config.api.database
         param = config.api.param_name.strip() or "dbname"
 

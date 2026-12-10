@@ -356,6 +356,51 @@ def is_contra_revenue(gldesc: Any, grpdesc: Any = None) -> bool:
 
 
 # ----------------------------------------------------------------------------
+# Periodic-inventory stock ledgers
+# ----------------------------------------------------------------------------
+
+# Conventional periodic inventory:
+#   Opening Stock (P/L)  Dr  (expense brought forward)
+#   Purchases            Dr  (expense)
+#   Closing Stock (P/L)  Cr  (contra-expense / reduces COGS)
+#   Closing Stock (B/S)  Dr  (current asset)
+#   Opening Stock (B/S)  Dr  (asset at the start of the period)
+# A stock row stored with the opposite side is reported (and, when requested,
+# normalised) rather than silently flipped.
+STOCK_ROLE_SIDES = {
+    "opening_stock_pl": "debit",
+    "opening_stock_bs": "debit",
+    "closing_stock_pl": "credit",
+    "closing_stock_bs": "debit",
+    "cogs": "debit",
+    "stock": None,
+}
+
+
+def stock_ledger_role(gldesc: Any) -> Optional[str]:
+    """Classify a periodic-inventory stock ledger by name; None if not stock."""
+    n = normalize_name(gldesc)
+    if not re.search(r"\bstock\b|\binventory\b|\bcogs\b", n):
+        return None
+    if "closing" in n and ("p/l" in n or "p&l" in n or "profit" in n):
+        return "closing_stock_pl"
+    if "closing" in n:
+        return "closing_stock_bs"
+    if "opening" in n and ("p/l" in n or "p&l" in n or "profit" in n):
+        return "opening_stock_pl"
+    if "opening" in n:
+        return "opening_stock_bs"
+    if "cogs" in n or "cost of goods" in n or "cost of sales" in n:
+        return "cogs"
+    return "stock"
+
+
+def stock_expected_side(role: Optional[str]) -> Optional[str]:
+    """Conventional Dr/Cr side for a stock role; None when not deterministic."""
+    return STOCK_ROLE_SIDES.get(role or "", None)
+
+
+# ----------------------------------------------------------------------------
 # Time grains (day / week / month / quarter / year); never hardcoded years.
 # ----------------------------------------------------------------------------
 

@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 import app
+from api_registry import list_apis
 from settings import ApiSettings, CompanyConfig, SettingsManager
 
 
@@ -116,6 +117,13 @@ def test_browser_payload_has_no_secret_fields():
     assert 'id="openaiKey"' not in page
 
 
+def test_myoms_finance_api_is_available_for_selection():
+    finance_apis = list_apis(kind="data", category="finance")
+    assert any(api["id"] == "mobile_finance_report" for api in finance_apis)
+    page = open("index.html", encoding="utf-8").read()
+    assert '<option value="mobileFinanceReport">' in page
+
+
 def test_environment_llm_provider_overrides_saved_company_provider(monkeypatch):
     config = CompanyConfig(openai=app.OpenAISettings(
         api_key="old-invalid-key",
@@ -131,3 +139,91 @@ def test_environment_llm_provider_overrides_saved_company_provider(monkeypatch):
     assert resolved.api_key == "ollama"
     assert resolved.base_url == "http://127.0.0.1:11434/v1"
     assert resolved.model == "qwen3:4b"
+
+
+def test_openrouter_base_url_is_not_sent_a_leftover_openai_env_key(monkeypatch):
+    """Regression: .env OPENAI_API_KEY (sk-proj-...) + OpenRouter base URL
+    failed with 401 "this is not an OpenRouter API key". The saved
+    company sk-or- key must win over the mismatched env key."""
+    config = CompanyConfig(openai=app.OpenAISettings(
+        api_key="sk-or-v1-fake-saved-key",
+        base_url="https://openrouter.ai/api/v1",
+        model="qwen/qwen3-30b-a3b",
+    ))
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-proj-leftover-openai-key")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://openrouter.ai/api/v1")
+    monkeypatch.setenv("OPENAI_MODEL", "qwen/qwen3-30b-a3b")
+
+    resolved = app.resolve_openai_settings(config)
+
+    assert resolved.api_key == "sk-or-v1-fake-saved-key"
+    assert resolved.base_url == "https://openrouter.ai/api/v1"
+
+
+def test_openrouter_env_key_still_overrides_saved_key(monkeypatch):
+    """A correct sk-or- env key keeps precedence over a stale saved key."""
+    config = CompanyConfig(openai=app.OpenAISettings(
+        api_key="sk-proj-stale-saved-key",
+        base_url="https://api.openai.com/v1",
+        model="gpt-4o-mini",
+    ))
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-or-v1-env-key")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://openrouter.ai/api/v1")
+    monkeypatch.setenv("OPENAI_MODEL", "qwen/qwen3-30b-a3b")
+
+    resolved = app.resolve_openai_settings(config)
+
+    assert resolved.api_key == "sk-or-v1-env-key"
+    assert resolved.base_url == "https://openrouter.ai/api/v1"
+
+
+class _FakeCompletions:
+    """Records max_tokens per call; fails with 402 above a token ceiling."""
+
+    def __init__(self, ceiling):
+        self.ceiling = ceiling
+        self.calls = []
+
+    async def create(self, **kwargs):
+        self.calls.append(kwargs.get("max_tokens"))
+        if kwargs.get("max_tokens", 0) > self.ceiling:
+            raise Exception("Error code: 402 - maximum cost exceeds your available credits")
+        return {"ok": True, "max_tokens": kwargs.get("max_tokens")}
+
+
+def _fake_client(ceiling):
+    from types import SimpleNamespace
+
+    completions = _FakeCompletions(ceiling)
+    client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    return client, completions
+
+
+@pytest.mark.asyncio
+async def test_completion_retries_with_lower_max_tokens_on_402_credits():
+    """$0-credit free tier rejects max_tokens=4000 (402); retry at 1000 passes."""
+    client, completions = _fake_client(ceiling=1000)
+
+    result = await app._create_chat_completion(
+        client, model="m", messages=[], max_tokens=4000
+    )
+
+    assert result == {"ok": True, "max_tokens": 1000}
+    assert completions.calls == [4000, 1000]
+
+
+@pytest.mark.asyncio
+async def test_completion_non_402_errors_are_not_retried():
+    client, completions = _fake_client(ceiling=-1)  # every call 402s... use other error below
+
+    class Boom(Exception):
+        pass
+
+    async def fail(**kwargs):
+        completions.calls.append(kwargs.get("max_tokens"))
+        raise Boom("Error code: 500 - provider exploded")
+
+    client.chat.completions.create = fail
+    with pytest.raises(Boom):
+        await app._create_chat_completion(client, model="m", messages=[], max_tokens=4000)
+    assert completions.calls == [4000]
