@@ -204,7 +204,7 @@ def test_chat_design_polish_markers():
         ".message.assistant .content { background: transparent; border: none; }",
         ".chat-input-wrapper:focus-within",
         "border-radius: 26px",
-        "max-width: 880px",
+        "max-width: 768px",
         "<h3>How can I help?</h3>",
         "'✦'",
         "currentUsername().trim()[0]",

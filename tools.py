@@ -1414,11 +1414,47 @@ class DataTools:
 
         # P&L split: direct (COGS/purchase/manufacturing) vs indirect expenses;
         # gross profit = income - direct, net profit = gross - indirect.
-        def _is_direct(entry) -> bool:
-            g = accounting.normalize_name(entry.get('group'))
+        def _is_direct_name(name) -> bool:
+            g = accounting.normalize_name(name)
             return bool(re.search(r"purchase|cost of|direct|manufactur|stock|inventory|cogs", g))
-        direct_expenses = [e for e in buckets['expense'] if _is_direct(e)]
-        indirect_expenses = [e for e in buckets['expense'] if not _is_direct(e)]
+
+        def _is_direct(entry) -> bool:
+            return _is_direct_name(entry.get('group'))
+
+        # Ledger-level refinement: a generic expense group (e.g. 'Expenditure')
+        # can hold both Purchase A/C (direct) and rent/salary (indirect)
+        # ledgers. Split such a group by actual ledger names; group totals
+        # and the overall expense total are unchanged.
+        _direct_split: dict = {}
+        _ledger_res = self.executor.execute(f"""
+            SELECT GlDesc AS ledger, GrpDesc AS grp,
+                   COALESCE(SUM(LocalDrAmt),0) AS dr, COALESCE(SUM(LocalCrAmt),0) AS cr
+            FROM data WHERE {date_filter} GROUP BY GlDesc, GrpDesc
+        """, params, max_rows=BIG)
+        if _ledger_res.success:
+            for row in (_ledger_res.data or []):
+                if _is_direct_name(row.get('ledger')):
+                    acc = _direct_split.setdefault(row.get('grp'), [0.0, 0.0])
+                    acc[0] += float(row.get('dr') or 0)
+                    acc[1] += float(row.get('cr') or 0)
+        direct_expenses, indirect_expenses = [], []
+        for e in buckets['expense']:
+            if _is_direct(e):
+                direct_expenses.append(e)
+                continue
+            ddr, dcr = _direct_split.get(e.get('group'), [0.0, 0.0])
+            d_net = _r2(ddr - dcr)
+            if d_net > 0 and abs(d_net - e['balance']) < 0.005:
+                direct_expenses.append(e)
+            elif d_net > 0 and d_net < e['balance']:
+                direct_expenses.append({'group': e['group'], 'debit': _r2(ddr), 'credit': _r2(dcr),
+                                        'net': d_net, 'balance': d_net, 'direct_part': True})
+                indirect_expenses.append({'group': e['group'], 'debit': _r2(e['debit'] - ddr),
+                                          'credit': _r2(e['credit'] - dcr),
+                                          'net': _r2(e['net'] - (ddr - dcr)),
+                                          'balance': _r2(e['balance'] - d_net), 'indirect_part': True})
+            else:
+                indirect_expenses.append(e)
         total_direct = sum(e['balance'] for e in direct_expenses)
         total_indirect = sum(e['balance'] for e in indirect_expenses)
         gross_profit = total_income - total_direct
