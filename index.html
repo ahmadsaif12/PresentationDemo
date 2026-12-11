@@ -646,6 +646,41 @@
             .report-kpi .rk-val { font-size: 13px; }
             .report-title { font-size: 14px; }
         }
+        /* Balance Sheet presentation: Table/Chart view toggle (Balance Sheet
+           messages only) + wide periodic tables scroll instead of squashing
+           on small screens. */
+        .bs-view-toggle { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 0 0 10px; }
+        .bs-view-btn.active { color: var(--accent); border-color: var(--accent); background: var(--accent-light); }
+        .report-card.bs-report .report-table-scroll > table, .report-subtable.bs-report .report-table-scroll > table { min-width: 560px; }
+        @media (max-width: 768px) {
+            .bs-view-toggle { margin-bottom: 8px; }
+            .bs-view-btn { flex: 1 1 auto; justify-content: center; }
+        }
+        /* Monthly Ledger: reproduce the accounting-software grid exactly —
+           full cell borders, plain rows (no zebra), grouped header row,
+           bold ledger-name row inside the table, plain Total row (no
+           collapse marker), both calendars share this component. */
+        .report-card.monthly-ledger .report-table-scroll > table th,
+        .report-card.monthly-ledger .report-table-scroll > table td,
+        .report-subtable.monthly-ledger .report-table-scroll > table th,
+        .report-subtable.monthly-ledger .report-table-scroll > table td,
+        .table-wrapper.monthly-ledger > table th,
+        .table-wrapper.monthly-ledger > table td { border: 1px solid var(--border); }
+        .report-card.monthly-ledger tbody tr:nth-child(even) td,
+        .report-subtable.monthly-ledger tbody tr:nth-child(even) td,
+        .table-wrapper.monthly-ledger tbody tr:nth-child(even) td { background: transparent; }
+        .report-card.monthly-ledger tr.ledger-name-row td,
+        .report-subtable.monthly-ledger tr.ledger-name-row td,
+        .table-wrapper.monthly-ledger tr.ledger-name-row td { font-weight: 700; background: var(--bg-tertiary); text-align: left; }
+        .report-card.monthly-ledger tr.row-total td:first-child::after,
+        .report-subtable.monthly-ledger tr.row-total td:first-child::after { content: none; }
+        .report-card.monthly-ledger td.month-drill-cell,
+        .report-subtable.monthly-ledger td.month-drill-cell,
+        .table-wrapper.monthly-ledger td.month-drill-cell { cursor: pointer; color: var(--accent); font-weight: 600; }
+        .report-card.monthly-ledger td.month-drill-cell:hover,
+        .report-subtable.monthly-ledger td.month-drill-cell:hover,
+        .table-wrapper.monthly-ledger td.month-drill-cell:hover { text-decoration: underline; }
+
         /* Detailed Ledger filter bar (ledger-report cards only) + opening row */
         .ledger-filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 9px 14px; border-bottom: 1px solid var(--border); background: var(--bg-secondary); font-size: 12px; }
         .ledger-search { flex: 1 1 240px; min-width: 180px; padding: 6px 10px; font-size: 12px; }
@@ -2702,6 +2737,28 @@
             $('chatInput').focus();
         }
 
+        // Monthly Ledger month drill-down (frontend only): ask for the
+        // detailed ledger of that one month through the existing routes.
+        // Nepali: single-BS-month detailed ledger. English: dated ledger
+        // for the exact Gregorian month range.
+        function monthlyDrillDown(ledger, monthLabel, calendar) {
+            if (!ledger || !monthLabel) return;
+            let message;
+            if (calendar === 'english') {
+                const months = { January: 1, February: 2, March: 3, April: 4, May: 5, June: 6, July: 7, August: 8, September: 9, October: 10, November: 11, December: 12 };
+                const m = String(monthLabel).match(/^([A-Za-z]+)\s+(\d{4})$/);
+                if (!m || !months[m[1]]) return;
+                const y = parseInt(m[2], 10), mo = months[m[1]];
+                const last = new Date(y, mo, 0).getDate();
+                const pad = (n) => String(n).padStart(2, '0');
+                message = `show ledger of ${ledger} from 01/${pad(mo)}/${y} to ${pad(last)}/${pad(mo)}/${y}`;
+            } else {
+                message = `show monthly ledger of ${ledger} in ${monthLabel}`;
+            }
+            setChatInput(message);
+            sendMessage();
+        }
+
         // Additive helper: focus chat answers on a specific ledger/party (GlDesc).
         // setChatGlDesc('Dhiraj Prasad Chaudhari - BRJ Staff') to enable, setChatGlDesc('') to clear.
         function setChatGlDesc(glDesc) {
@@ -3759,6 +3816,13 @@
 
             // Render markdown-like content + optional KPI cards + chart data
             const rendered = renderMarkdown(content) + renderKpis(kpis) + renderCharts(charts);
+            // Balance Sheet messages get a Table View / Chart View switch over
+            // the SAME report + charts; other reports are unchanged.
+            const isBsReport = role === 'assistant' && /balance sheet/i.test(content || '')
+                && Array.isArray(charts) && charts.some(c => /balance sheet|assets vs liabilities|asset composition|liability composition|opening vs closing|period movement/i.test((c && c.title) || ''));
+            const bsToggleHtml = isBsReport
+                ? `<div class="bs-view-toggle" role="group" aria-label="Balance Sheet view"><button type="button" class="table-export-btn bs-view-btn active" data-bs-view="table" onclick="bsViewToggle(this, 'table')">Table View</button><button type="button" class="table-export-btn bs-view-btn" data-bs-view="chart" onclick="bsViewToggle(this, 'chart')">Chart View</button></div>`
+                : '';
             // Report cards carry their own Excel/PDF actions in the header;
             // the generic message Export button would just duplicate them.
             const hasReportCard = rendered.includes('report-card');
@@ -3767,6 +3831,7 @@
                 <div class="avatar">${role === 'user' ? escapeHtml((currentUsername().trim()[0] || 'U').toUpperCase()) : '✦'}</div>
                 <div class="content">
                     <div class="meta">${role === 'user' ? 'You' : 'Assistant'} · ${time}</div>
+                    ${bsToggleHtml}
                     <div class="text">${rendered}</div>
                     ${role === 'assistant' ? tokenUsageHtml(usage) : ''}
                     <div class="message-actions" role="menu" aria-label="Message actions">
@@ -3779,6 +3844,13 @@
             `;
             container.appendChild(div);
             container.scrollTop = container.scrollHeight;
+            if (isBsReport) {
+                // Default to the table when the message carries one; a
+                // chart-only Balance Sheet opens in Chart View.
+                const hasTables = Array.from(div.querySelectorAll('.text .table-wrapper'))
+                    .some(w => !w.closest('.chart'));
+                setBsView(div, hasTables ? 'table' : 'chart');
+            }
 
             // Make tables sortable
             div.querySelectorAll('table').forEach(makeTableSortable);
@@ -3833,6 +3905,25 @@
         function renderCharts(charts) {
             if (!Array.isArray(charts) || charts.length === 0) return '';
             return `<div class="chart-grid">${charts.map(renderChart).join('')}</div>`;
+        }
+
+        // Balance Sheet Table View / Chart View switch: shows the report
+        // tables or the charts (same underlying figures) in that message.
+        function setBsView(rootEl, view) {
+            const root = rootEl && rootEl.closest ? (rootEl.closest('.message') || rootEl) : rootEl;
+            if (!root || !root.querySelectorAll) return;
+            root.querySelectorAll('.bs-view-btn').forEach(b => {
+                b.classList.toggle('active', b.dataset.bsView === view);
+            });
+            const grid = root.querySelector('.chart-grid');
+            if (grid) grid.style.display = view === 'chart' ? '' : 'none';
+            root.querySelectorAll('.text .table-wrapper').forEach(w => {
+                if (!w.closest('.chart')) w.style.display = view === 'chart' ? 'none' : '';
+            });
+        }
+
+        function bsViewToggle(btn, view) {
+            setBsView(btn, view);
         }
 
         let chartSeq = 0;
@@ -4057,8 +4148,10 @@
             const cellText = (c) => stripTags(c).replace(/\*\*/g, '').trim();
             const REPORT_META_LABELS = {
                 'company': 'Company', 'branch': 'Branch', 'financial year': 'Financial Year',
+                'accounting period (fy)': 'Financial Year', 'accounting period': 'Financial Year',
                 'date from': 'Date From', 'date to': 'Date To', 'as-of date': 'As-of Date',
-                'printed': 'Printed', 'view': 'View', 'filters': 'Filters',
+                'as on date': 'As-of Date', 'report title': 'Report Title',
+                'printed': 'Printed', 'print date/time': 'Printed', 'view': 'View', 'filters': 'Filters',
             };
             function parseReportPreamble(preLines) {
                 const kpis = [], pills = [], notes = [], filtersParts = [], extra = {};
@@ -4132,6 +4225,8 @@
                 let badge = '';
                 if (titleLC.includes('trial balance')) {
                     badge = `<span class="report-badge ${ctx.isSingle ? 'warn' : 'ok'}">${ctx.isSingle ? 'Single-account Trial Balance' : 'Company-wide Trial Balance'}</span>`;
+                } else if (titleLC.includes('balance sheet')) {
+                    badge = `<span class="report-badge">${escapeHtml(String(meta.view || 'Balance Sheet'))}</span>`;
                 } else if (/ledger/.test(titleLC)) {
                     badge = `<span class="report-badge">${escapeHtml(String(meta.title || 'Ledger'))}</span>`;
                 }
@@ -4317,14 +4412,14 @@
                                 out.splice(start, out.length - start);
                             }
                             const headHtml = buildReportCardHead(metaObj, parsed, { headerCells, totalRowCells, isSingle });
-                            out.push(`<div class="table-wrapper${wideCls} report-card${isDetailedLedger ? ' ledger-report' : ''}"${metaAttr}>${headHtml}${isDetailedLedger ? buildLedgerFiltersHtml() : ''}${tableHtml}${pagHtml}</div>`);
+                            out.push(`<div class="table-wrapper${wideCls} report-card${isDetailedLedger ? ' ledger-report' : ''}${titleLC.includes('balance sheet') ? ' bs-report' : ''}${titleLC === 'monthly ledger' ? ' monthly-ledger' : ''}"${metaAttr}>${headHtml}${isDetailedLedger ? buildLedgerFiltersHtml() : ''}${tableHtml}${pagHtml}</div>`);
                         } else if (metaObj) {
                             // Later tables of the same report (undated/stock
                             // disclosures): compact sub-table, no repeated
                             // card header, exports still carry the meta.
-                            out.push(`<div class="table-wrapper${wideCls} report-subtable"${metaAttr}><div class="table-search"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><input type="text" placeholder="Search table..." oninput="filterTable(this)"><button type="button" class="table-export-btn" title="Download this table as Excel" onclick="exportTableDirect(this, 'xlsx')">Excel</button><button type="button" class="table-export-btn" title="Download this table as PDF" onclick="exportTableDirect(this, 'pdf')">PDF</button></div>${tableHtml}${pagHtml}</div>`);
+                            out.push(`<div class="table-wrapper${wideCls} report-subtable${titleLC.includes('balance sheet') ? ' bs-report' : ''}${titleLC === 'monthly ledger' ? ' monthly-ledger' : ''}"${metaAttr}><div class="table-search"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><input type="text" placeholder="Search table..." oninput="filterTable(this)"><button type="button" class="table-export-btn" title="Download this table as Excel" onclick="exportTableDirect(this, 'xlsx')">Excel</button><button type="button" class="table-export-btn" title="Download this table as PDF" onclick="exportTableDirect(this, 'pdf')">PDF</button></div>${tableHtml}${pagHtml}</div>`);
                         } else {
-                            out.push(`<div class="table-wrapper${wideCls}"${metaAttr}><div class="table-search"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><input type="text" placeholder="Search table..." oninput="filterTable(this)"><button type="button" class="table-export-btn" title="Download this table as Excel" onclick="exportTableDirect(this, 'xlsx')">Excel</button><button type="button" class="table-export-btn" title="Download this table as PDF" onclick="exportTableDirect(this, 'pdf')">PDF</button></div><table><thead>${groupHtml}<tr>${headerHtml}</tr></thead><tbody>${rowsHtml}</tbody></table></div>`);
+                            out.push(`<div class="table-wrapper${wideCls}${titleLC === 'monthly ledger' ? ' monthly-ledger' : ''}"${metaAttr}><div class="table-search"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><input type="text" placeholder="Search table..." oninput="filterTable(this)"><button type="button" class="table-export-btn" title="Download this table as Excel" onclick="exportTableDirect(this, 'xlsx')">Excel</button><button type="button" class="table-export-btn" title="Download this table as PDF" onclick="exportTableDirect(this, 'pdf')">PDF</button></div><table><thead>${groupHtml}<tr>${headerHtml}</tr></thead><tbody>${rowsHtml}</tbody></table></div>`);
                         }
                         i = j;
                         continue;
@@ -4351,10 +4446,46 @@
             }
             initReportPagination(table);
             if (wrap?.classList.contains('ledger-report')) initLedgerFilters(wrap);
+            if (wrap?.classList.contains('monthly-ledger')) {
+                const bodyRows = Array.from(table.querySelectorAll('tbody tr'));
+                const ledgerRow = bodyRows.find(tr => {
+                    const cells = Array.from(tr.querySelectorAll('td'));
+                    return cells.length === 8 && cells.slice(1).every(c => !c.textContent.trim());
+                });
+                if (ledgerRow) ledgerRow.classList.add('ledger-name-row');
+                let ledgerName = '';
+                let calendar = 'nepali';
+                try {
+                    const token = wrap.dataset.reportMeta || '';
+                    if (token) {
+                        const mo = JSON.parse(new TextDecoder('utf-8').decode(
+                            Uint8Array.from(atob(token), ch => ch.charCodeAt(0))));
+                        ledgerName = String(mo.subtitle || '').replace(/^Ledger:\s*/i, '').trim();
+                        if (/english/i.test(String(mo.view || ''))) calendar = 'english';
+                    }
+                } catch (e) { /* fall back to the card title below */ }
+                if (!ledgerName) {
+                    const h = wrap.querySelector('.report-title');
+                    if (h) ledgerName = h.textContent.replace(/\s*—\s*Monthly Ledger\s*$/i, '').trim();
+                }
+                if (ledgerName) {
+                    bodyRows.forEach(tr => {
+                        if (tr.classList.contains('row-total') || tr === ledgerRow) return;
+                        const td = tr.querySelector('td:first-child');
+                        if (!td) return;
+                        const label = td.textContent.trim();
+                        if (!label || /^total$/i.test(label)) return;
+                        td.classList.add('month-drill-cell');
+                        td.title = 'Show detailed ledger for ' + label;
+                        td.addEventListener('click', () => monthlyDrillDown(ledgerName, label, calendar));
+                    });
+                }
+            }
             // Click a TOTAL/Subtotal row to collapse/expand its detail rows.
             // View-only: exports still include collapsed rows, and search
             // filtering (filter-hidden) is independent.
             wrap?.querySelectorAll('tr.row-total').forEach(tr => {
+                if (wrap?.classList.contains('monthly-ledger')) return;
                 tr.style.cursor = 'pointer';
                 tr.title = 'Click to collapse or expand this group';
                 tr.addEventListener('click', () => {

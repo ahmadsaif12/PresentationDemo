@@ -17,7 +17,7 @@ import time
 import uuid
 from collections import OrderedDict
 from contextlib import asynccontextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Optional
@@ -2666,17 +2666,36 @@ def _route_dashboard_intent(tools: "DataTools", full_messages: list[dict]) -> Op
         # month names the filter — route deterministically by Nepali Miti
         # instead of letting a model guess Gregorian boundaries.
         or _extract_bs_month(message) is not None
+        # Bare calendar-switch follow-up after a monthly-ledger ask
+        # ("on english date", "nepali date ma"): same Monthly Ledger
+        # component in the other calendar, never an LLM improvisation.
+        or _calendar_switch_monthly_followup(message, full_messages)
+        # "compare opening and closing balances of <ledger>": the ledger
+        # dashboard's opening/period/closing summary (names resolved above).
+        or (accounting.detect_compare_intent(message)
+            and re.search(r"\b(opening|closing|balance)\b", message, re.IGNORECASE))
     ):
         return None
-    monthly_ledger = bool(re.search(
-        r"\b(monthly|month[- ]wise|per month|month by month|mahina|masik)\b",
-        message,
-        re.IGNORECASE,
-    ))
+    monthly_ledger = bool(
+        _MONTHLY_ASK_RE.search(message)
+        or _calendar_switch_monthly_followup(message, full_messages)
+    )
     ledger = names[0]
 
     from_iso, to_iso = _extract_date_range(message)
-    bs_month = None if (from_iso or to_iso) else (
+    # Named month ranges for a monthly ledger: "July 2025 to July 2026"
+    # (Gregorian) or "Shrawan 2082 to Ashadh 2083" (BS). A BS range is
+    # resolved below from the records' own BS dates; it must not collapse
+    # into the single-BS-month detailed ledger.
+    bs_month_range = None
+    en_month_range = None
+    if monthly_ledger and not (from_iso or to_iso):
+        bs_month_range = _extract_bs_month_range(message)
+        if bs_month_range is None:
+            en_month_range = _extract_en_month_range(message)
+            if en_month_range is not None:
+                from_iso, to_iso = en_month_range
+    bs_month = None if (from_iso or to_iso or bs_month_range) else (
         _extract_bs_month(message) or _resolve_this_month(message, full_messages))
     try:
         result = tools.ledger_dashboard(ledger, None, from_iso, to_iso, "month")
@@ -2686,6 +2705,34 @@ def _route_dashboard_intent(tools: "DataTools", full_messages: list[dict]) -> Op
         return None
 
     data = result.to_dict().get("data") or {}
+
+    # Named BS month RANGE ("monthly ledger for Shrawan 2082 to Ashadh 2083"):
+    # resolve both ends from the source records' BS dates (never guessed),
+    # re-query that span, and keep the monthly-ledger rendering.
+    if bs_month_range:
+        _n1, _i1, _y1, _n2, _i2, _y2 = bs_month_range
+        _start_res = _bs_month_iso_range(data.get("records") or [], _i1, _y1)
+        _end_res = _bs_month_iso_range(data.get("records") or [], _i2, _y2)
+        if not _start_res or not _end_res:
+            _label = f"{_n1} {_y1} to {_n2} {_y2}"
+            return {
+                "__dashboard_pending__": True,
+                "answer": (f"No transactions for **{_md_text_cell(ledger)}** were found in "
+                           f"**{_md_text_cell(_label)}**. Nothing was invented or substituted."),
+                "injected": list(full_messages), "data": {}, "kpis": [], "charts": [],
+                "ledger": ledger, "monthly_ledger": False,
+            }
+        from_iso, to_iso = _start_res[0], _end_res[1]
+        try:
+            filtered = tools.ledger_dashboard(ledger, None, from_iso, to_iso, "month")
+        except Exception:
+            filtered = None
+        if filtered is not None and filtered.success:
+            result = filtered
+            data = result.to_dict().get("data") or {}
+        data["bs_month_filter"] = (
+            f"{_n1} {_start_res[2] or _y1} - {_n2} {_end_res[2] or _y2}"
+        )
 
     # A named Nepali month ("ledger of X only in Baisakh") is a real filter.
     # Resolve its Gregorian range from the source BS dates, then re-query so
@@ -2719,6 +2766,28 @@ def _route_dashboard_intent(tools: "DataTools", full_messages: list[dict]) -> Op
         # months.
         monthly_ledger = False
 
+    # Monthly ledger calendar follows the user's ask: English (Gregorian)
+    # date/months -> English months, Nepali (BS) -> BS months (default BS).
+    monthly_calendar = _monthly_calendar_preference(full_messages)
+    data["monthly_calendar"] = monthly_calendar
+    if monthly_ledger and monthly_calendar == "nepali":
+        # Current BS month from the dataset's latest paired Nepali Miti
+        # (actual source dates only — used solely to cap an ongoing FY
+        # at the current month; completed FYs are never trimmed).
+        try:
+            _today_iso = date.today().isoformat()
+            _res = tools.run_sql(
+                'SELECT "Nepali Miti" AS miti FROM data '
+                f"WHERE VDate_iso <= '{_today_iso}' AND \"Nepali Miti\" IS NOT NULL "
+                "ORDER BY VDate_iso DESC LIMIT 1")
+            _rows = _res.data if getattr(_res, "success", False) else []
+            _miti = str((_rows or [{}])[0].get("miti") or "")
+            _mm = re.match(r"^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$", _miti.strip())
+            if _mm and 2070 <= int(_mm.group(3)) <= 2100 and 1 <= int(_mm.group(2)) <= 12:
+                data["current_bs_period"] = [int(_mm.group(3)), int(_mm.group(2))]
+        except Exception:
+            pass
+
     syn_id = "auto_dashboard_0"
     injected = list(full_messages)
     injected.append({"role": "assistant", "content": None, "tool_calls": [{
@@ -2741,7 +2810,7 @@ def _route_dashboard_intent(tools: "DataTools", full_messages: list[dict]) -> Op
 
     return {"__dashboard_pending__": True, "injected": injected, "data": data,
             "kpis": kpis, "charts": charts, "ledger": ledger,
-            "monthly_ledger": monthly_ledger}
+            "monthly_ledger": monthly_ledger, "monthly_calendar": monthly_calendar}
 
 
 def _ledgers_mentioned(tools: "DataTools", message: str) -> list[str]:
@@ -2916,6 +2985,36 @@ def _to_iso(ymd) -> Optional[str]:
         return None
 
 
+_EN_MONTHS_FULL = {
+    "january": 1, "february": 2, "march": 3, "april": 4, "may": 5, "june": 6,
+    "july": 7, "august": 8, "september": 9, "october": 10, "november": 11, "december": 12,
+}
+_EN_MONTH_RANGE_RE = re.compile(
+    r"\b(january|february|march|april|may|june|july|august|september|october|november|december)"
+    r"\s+(20\d{2})\s*(?:to|-|–|—)\s*"
+    r"(january|february|march|april|may|june|july|august|september|october|november|december)"
+    r"\s+(20\d{2})\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_en_month_range(message: str) -> Optional[tuple[str, str]]:
+    """'July 2025 to July 2026' -> (from_iso, to_iso) covering both months fully."""
+    match = _EN_MONTH_RANGE_RE.search(message or "")
+    if not match:
+        return None
+    month1 = _EN_MONTHS_FULL[match.group(1).lower()]
+    year1 = int(match.group(2))
+    month2 = _EN_MONTHS_FULL[match.group(3).lower()]
+    year2 = int(match.group(4))
+    start = date(year1, month1, 1)
+    next_first = date(year2 + 1, 1, 1) if month2 == 12 else date(year2, month2 + 1, 1)
+    end = next_first - timedelta(days=1)
+    if end < start:
+        return None
+    return start.isoformat(), end.isoformat()
+
+
 # Bikram Sambat month names used by the source data ("Baishakh", "Jestha", ...).
 # Aliases are matched on whole words so "Baisakh month" also works.
 _BS_MONTHS = {
@@ -2950,6 +3049,106 @@ def _extract_bs_month(message: str) -> Optional[tuple[str, int, Optional[int]]]:
     year_match = re.search(r"\b(20[7-9]\d|2100)\b", text)
     year = int(year_match.group(1)) if year_match else None
     return name, index, year
+
+
+_BS_MONTH_RANGE_RE = re.compile(
+    r"\b(" + "|".join(sorted(map(re.escape, _BS_MONTHS), key=len, reverse=True)) + r")"
+    r"\s+(20[7-9]\d|2100)\s*(?:to|-|–|—)\s*"
+    r"(" + "|".join(sorted(map(re.escape, _BS_MONTHS), key=len, reverse=True)) + r")"
+    r"\s+(20[7-9]\d|2100)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_bs_month_range(message: str) -> Optional[tuple[str, int, int, str, int, int]]:
+    """'Shrawan 2082 to Ashadh 2083' -> (name1, index1, year1, name2, index2, year2)."""
+    match = _BS_MONTH_RANGE_RE.search(message or "")
+    if not match:
+        return None
+    index1, name1 = _BS_MONTHS[match.group(1).lower()]
+    year1 = int(match.group(2))
+    index2, name2 = _BS_MONTHS[match.group(3).lower()]
+    year2 = int(match.group(4))
+    if (year2, index2) < (year1, index1):
+        return None
+    return name1, index1, year1, name2, index2, year2
+
+
+_EN_MONTH_RE = re.compile(
+    r"\b(january|february|april|june|july|august|september|october|november|december"
+    r"|jan|feb|apr|jun|jul|aug|sep|sept|oct|nov|dec)\b",
+    re.IGNORECASE,
+)
+_EN_CALENDAR_RE = re.compile(r"(english|gregorian|angreji)", re.IGNORECASE)
+_BS_CALENDAR_RE = re.compile(r"(nepali|bikram\s*sambat|\bBS\b)", re.IGNORECASE)
+
+
+def _detect_monthly_calendar(message: str) -> Optional[str]:
+    """Calendar the user asked for in a monthly-ledger request.
+
+    "english" (Gregorian/AD months) when the user says English/Gregorian/AD
+    date or names an English month; "nepali" (BS months) when they say
+    Nepali/BS or name a BS month. A numeric date's year decides the rest:
+    2070-2100 is a BS year, anything earlier (e.g. 2025/2026) is Gregorian.
+    Returns None when the message gives no calendar signal.
+    """
+    text = message or ""
+    en_pos = max((m.start() for m in _EN_CALENDAR_RE.finditer(text)), default=-1)
+    bs_pos = max((m.start() for m in _BS_CALENDAR_RE.finditer(text)), default=-1)
+    if en_pos >= 0 or bs_pos >= 0:
+        return "english" if en_pos > bs_pos else "nepali"
+    if _EN_MONTH_RE.search(text):
+        return "english"
+    if _extract_bs_month(text):
+        return "nepali"
+    from_iso, _to = _extract_date_range(text)
+    if from_iso:
+        year = int(from_iso[:4])
+        return "nepali" if 2070 <= year <= 2100 else "english"
+    return None
+
+
+_MONTHLY_ASK_RE = re.compile(
+    r"\b(monthly|month[- ]wise|per month|month by month|mahina|masik)\b", re.IGNORECASE)
+
+
+def _calendar_switch_monthly_followup(message: str, full_messages: list[dict]) -> bool:
+    """'on english date' / 'nepali date ma' right after a monthly-ledger ask.
+
+    Such a bare calendar switch carries no ledger/monthly words, so without
+    this it falls through to the LLM, which improvises a simplified table
+    plus voucher/category sections instead of re-rendering the same
+    Monthly Ledger component in the other calendar.
+    """
+    text = message or ""
+    if not (_EN_CALENDAR_RE.search(text) or _BS_CALENDAR_RE.search(text)):
+        return False
+    user_msgs = [m.get("content", "") for m in (full_messages or [])
+                 if isinstance(m, dict) and m.get("role") == "user"
+                 and isinstance(m.get("content"), str)]
+    if len(user_msgs) < 2:
+        return False
+    # Walk back through any earlier calendar switches in the chain
+    # ("...monthly ledger" -> "on english date" -> "nepali date ma").
+    for text in reversed(user_msgs[:-1]):
+        if _MONTHLY_ASK_RE.search(text or ""):
+            return True
+        if _EN_CALENDAR_RE.search(text or "") or _BS_CALENDAR_RE.search(text or ""):
+            continue
+        return False
+    return False
+
+
+def _monthly_calendar_preference(full_messages: list[dict]) -> str:
+    """Latest explicit calendar signal in the conversation; default Nepali (BS)."""
+    user_msgs = [m.get("content", "") for m in (full_messages or [])
+                 if isinstance(m, dict) and m.get("role") == "user"
+                 and isinstance(m.get("content"), str)]
+    for text in reversed(user_msgs):
+        found = _detect_monthly_calendar(text)
+        if found:
+            return found
+    return "nepali"
 
 
 def _resolve_this_month(message: str, messages: list[dict]) -> Optional[tuple[str, int, Optional[int]]]:
@@ -3221,12 +3420,26 @@ def _render_ledger_dashboard(data: dict, include_dashboard_details: bool = False
         lines += ["", f"_{_md_text_cell(w)}_"]
     return "\n".join(lines)
 
-def _render_monthly_ledger(data: dict, config=None) -> tuple[Optional[str], Optional[str]]:
-    """Render a BS-month ledger from source BS fields; never infer BS dates from Gregorian dates."""
+def _render_monthly_ledger(data: dict, config=None, calendar=None, out=None) -> tuple[Optional[str], Optional[str]]:
+    """Render a monthly ledger in the asked calendar.
+
+    Nepali (default): grouped by BS month from source Nepali fields; BS
+    dates are never inferred from Gregorian dates. English/Gregorian
+    (calendar="english"): grouped by Gregorian month from the voucher's
+    English date fields (VDate_iso/VDate/Date); Gregorian dates are never
+    inferred from BS dates. Both use the source AI-report layout
+    (Description | Opening | Period | Closing) with a Total row.
+    """
     month_names = (
         "Baishakh", "Jestha", "Ashadh", "Shrawan", "Bhadra", "Ashwin",
         "Kartik", "Mangsir", "Poush", "Magh", "Falgun", "Chaitra",
     )
+    en_month_names = (
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December",
+    )
+    _calendar_pref = str(calendar or data.get("monthly_calendar") or data.get("calendar") or "").strip().lower()
+    is_english = _calendar_pref in {"english", "gregorian", "ad", "en", "eng"}
     month_aliases = {
         re.sub(r"[^a-z]", "", alias.lower()): index
         for index, aliases in enumerate((
@@ -3295,6 +3508,73 @@ def _render_monthly_ledger(data: dict, config=None) -> tuple[Optional[str], Opti
                 year = int(str(year_value).strip())
         return (year, month) if year is not None else (0, month)
 
+    def ad_period(row: dict) -> Optional[tuple[int, int]]:
+        """Gregorian (year, month) from English date fields, in priority order."""
+        normalized = {re.sub(r"[^a-z0-9]", "", str(key).lower()): value for key, value in row.items()}
+        for alias in ("vdateiso", "vdate", "date", "voucherdate"):
+            raw = normalized.get(alias)
+            if raw in (None, ""):
+                continue
+            text = str(raw).strip()
+            match = re.match(r"^(\d{4})[/-](\d{1,2})[/-](\d{1,2})", text)
+            if match:
+                year, month, day = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+            else:
+                match = re.match(r"^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$", text)
+                if not match:
+                    continue
+                day, month, year = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+            try:
+                date(year, month, day)
+            except ValueError:
+                continue
+            return (year, month)
+        return None
+
+    def _full_date_tuple(row: dict) -> Optional[tuple[int, int, int]]:
+        """Actual (year, month, day) of a record in the selected calendar.
+
+        English: from Gregorian date fields. Nepali: from the Nepali Miti
+        string itself (never converted/guessed). None when no day-level
+        date is present (month-only records).
+        """
+        if is_english:
+            normalized = {re.sub(r"[^a-z0-9]", "", str(key).lower()): value for key, value in row.items()}
+            for alias in ("vdateiso", "vdate", "date", "voucherdate"):
+                raw = normalized.get(alias)
+                if raw in (None, ""):
+                    continue
+                text = str(raw).strip()
+                match = re.match(r"^(\d{4})[/-](\d{1,2})[/-](\d{1,2})", text)
+                if match:
+                    year, month, day = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+                else:
+                    match = re.match(r"^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$", text)
+                    if not match:
+                        continue
+                    day, month, year = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+                try:
+                    date(year, month, day)
+                except ValueError:
+                    continue
+                return (year, month, day)
+            return None
+        raw = field_value(row, {"nepalimiti", "bsdate", "miti", "nepalidate"})
+        if raw in (None, ""):
+            return None
+        text = str(raw).strip()
+        match = re.match(r"^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$", text)
+        if match:
+            day, month, year = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+        else:
+            match = re.match(r"^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$", text)
+            if not match:
+                return None
+            year, month, day = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+        if not (1 <= month <= 12 and 1 <= day <= 32):
+            return None
+        return (year, month, day)
+
     records = data.get("records") or []
     if not records:
         return None, "No ledger records are available for the monthly report."
@@ -3316,64 +3596,244 @@ def _render_monthly_ledger(data: dict, config=None) -> tuple[Optional[str], Opti
     period_rows = []
     unassigned = 0
     years = set()
+    period_fn = ad_period if is_english else bs_period
     for row in records:
-        period = bs_period(row)
+        period = period_fn(row)
         if period is None:
             unassigned += 1
             continue
         year, month = period
-        if year:
+        if year and not is_english:
             years.add(year if month >= 4 else year - 1)
         period_rows.append((period, row))
     if unassigned:
+        if is_english:
+            return None, (
+                f"Cannot build a reconciled English monthly ledger: {unassigned} record(s) lack a usable "
+                "Gregorian date. Select a source that includes VDate_iso/VDate/Date, then refresh — "
+                "or ask for the Nepali (BS) monthly ledger instead."
+            )
         return None, (
             f"Cannot build a reconciled BS monthly ledger: {unassigned} record(s) lack a usable "
             "Nepali month/date. Select a source that includes Nepali Month or Nepali Miti, then refresh."
         )
     if not period_rows:
+        if is_english:
+            return None, (
+                "The selected source has no usable Gregorian date fields; "
+                "an English monthly ledger cannot be calculated without guessing."
+            )
         return None, (
             "The selected source has no usable Nepali Month or Nepali Miti fields; "
             "a BS monthly ledger cannot be calculated without guessing."
         )
 
-    if years:
-        min_year, max_year = min(years), max(years)
-        periods = [
-            (year, month)
-            for fiscal_year in range(min_year, max_year + 1)
-            for year, month in (
-                [(fiscal_year, month) for month in range(4, 13)]
-                + [(fiscal_year + 1, month) for month in range(1, 4)]
-            )
-        ]
+    def resolve_period(period: tuple[int, int]) -> Optional[tuple[int, int]]:
+        year, month = period
+        if year or not years:
+            return period
+        # A month label without a year is only safe when the data has one fiscal year.
+        if len(years) != 1:
+            return None
+        fiscal_year = next(iter(years))
+        return (fiscal_year if month >= 4 else fiscal_year + 1, month)
+
+    resolved_rows: list[tuple[tuple[int, int], dict]] = []
+    for period, row in period_rows:
+        resolved = resolve_period(period)
+        if resolved is None:
+            return None, "Cannot assign BS months without years across multiple fiscal years."
+        resolved_rows.append((resolved, row))
+
+    def inclusive_periods(start_period: tuple[int, int], end_period: tuple[int, int]) -> list[tuple[int, int]]:
+        seq = []
+        year, month = start_period
+        while (year, month) <= end_period:
+            seq.append((year, month))
+            month += 1
+            if month > 12:
+                year, month = year + 1, 1
+        return seq
+
+    def _default_fy_periods() -> list[tuple[int, int]]:
+        """Full financial year(s) of the period transactions (no explicit range).
+
+        Opening-carried vouchers (opening-source on the earliest actual
+        date) do not extend the range backwards: e.g. an Ashadh opening
+        voucher belongs to the next FY as its opening balance. Trailing
+        months of an ongoing FY are capped at the current/last-transaction
+        month so future months are never shown; a completed FY shows every
+        month including zero-transaction months after the last voucher.
+        """
+        _dates = [_full_date_tuple(r) for _p, r in resolved_rows]
+        _dated = [d for d in _dates if d]
+        _earliest = min(_dated) if _dated else None
+        _txn_rows: list[tuple[tuple[int, int], dict]] = []
+        for _period, _row in resolved_rows:
+            _src = field_value(_row, {"source", "vouchertype", "transactiontype"})
+            _d = _full_date_tuple(_row)
+            _preliminary_carried = bool(
+                accounting.is_opening_source(_src)
+                and ((_earliest is not None and _d == _earliest)
+                     or (_earliest is None and _period == min(p for p, _r in resolved_rows))))
+            if not _preliminary_carried:
+                _txn_rows.append((_period, _row))
+        if not _txn_rows:
+            _txn_rows = list(resolved_rows)
+        if is_english:
+            _fys: list[int] = []
+            for _period, _row in _txn_rows:
+                _bs_p = bs_period(_row)
+                if _bs_p and _bs_p[0]:
+                    # BS fiscal year (Shrawan..Ashadh) starts in July of
+                    # AD year (BS FY - 57), e.g. FY2082 -> Jul 2025.
+                    _bs_fy = _bs_p[0] if _bs_p[1] >= 4 else _bs_p[0] - 1
+                    _fys.append(_bs_fy - 57)
+                    continue
+                _d = _full_date_tuple(_row)
+                if _d:
+                    _fys.append(_d[0] if (_d[1] > 7 or (_d[1] == 7 and _d[2] >= 17)) else _d[0] - 1)
+            if not _fys:
+                return inclusive_periods(min(p for p, _r in resolved_rows),
+                                         max(p for p, _r in resolved_rows))
+            _seq = inclusive_periods((min(_fys), 7), (max(_fys) + 1, 7))
+            _cap = (date.today().year, date.today().month)
+            _last_txn = max(p for p, _r in _txn_rows)
+            _cap = max(_cap, _last_txn)
+            return [p for p in _seq if p <= _cap] or _seq[:1]
+        _fys_bs = []
+        for _period, _row in _txn_rows:
+            if _period[0]:
+                _fys_bs.append(_period[0] if _period[1] >= 4 else _period[0] - 1)
+        if not _fys_bs:
+            return inclusive_periods(min(p for p, _r in resolved_rows),
+                                     max(p for p, _r in resolved_rows))
+        _seq_bs = inclusive_periods((min(_fys_bs), 4), (max(_fys_bs) + 1, 3))
+        _last_txn_bs = max(p for p, _r in _txn_rows)
+        _cap_bs = _last_txn_bs
+        _current_bs = data.get("current_bs_period")
+        if _current_bs:
+            try:
+                _cap_bs = max(_cap_bs, (int(_current_bs[0]), int(_current_bs[1])))
+            except (TypeError, ValueError, IndexError):
+                pass
+        return [p for p in _seq_bs if p <= _cap_bs] or _seq_bs[:1]
+
+    if is_english:
+        resolved_periods = [period for period, _row in resolved_rows]
+        start_period = min(resolved_periods)
+        end_period = max(resolved_periods)
+        if period_info.get("period_specified"):
+            # Explicit English range (e.g. 17/07/2025-16/07/2026): every
+            # Gregorian month in that range, like the source FY report.
+            for key in ("from", "to"):
+                match = re.match(r"^(\d{4})-(\d{2})", str(period_info.get(key) or "")[:10])
+                if match:
+                    ym = (int(match.group(1)), int(match.group(2)))
+                    start_period = min(start_period, ym) if key == "from" else start_period
+                    end_period = max(end_period, ym) if key == "to" else end_period
+            periods = inclusive_periods(start_period, end_period)
+        else:
+            # No explicit range: every Gregorian month intersecting the
+            # financial year(s) of the period transactions (Jul->Jul, 13
+            # rows for one FY), capped at the current month for an
+            # ongoing FY — never trimmed to the last transaction month.
+            periods = _default_fy_periods()
+    elif period_info.get("period_specified"):
+        # Explicit period: show the full detected fiscal year(s), as before —
+        # unless a named BS month range was requested, which is exact.
+        _bs_range = data.get("monthly_bs_range")
+        if _bs_range:
+            periods = inclusive_periods(tuple(_bs_range[0]), tuple(_bs_range[1]))
+        elif years:
+            min_year, max_year = min(years), max(years)
+            periods = [
+                (year, month)
+                for fiscal_year in range(min_year, max_year + 1)
+                for year, month in (
+                    [(fiscal_year, month) for month in range(4, 13)]
+                    + [(fiscal_year + 1, month) for month in range(1, 4)]
+                )
+            ]
+        else:
+            periods = [(0, month) for month in range(4, 13)] + [(0, month) for month in range(1, 4)]
+    elif years:
+        # No explicit period: every BS month of the financial year(s) of
+        # the period transactions (carried opening excluded), capped at
+        # the current BS month for an ongoing FY. Completed FYs show all
+        # zero-transaction months; no empty FY is padded before/after.
+        periods = _default_fy_periods()
     else:
-        periods = [(0, month) for month in range(4, 13)] + [(0, month) for month in range(1, 4)]
+        ordered_year0 = [(0, month) for month in range(4, 13)] + [(0, month) for month in range(1, 4)]
+        indexes = [ordered_year0.index(period) for period, _row in resolved_rows]
+        periods = ordered_year0[min(indexes):max(indexes) + 1]
 
     totals: dict[tuple[int, int], list[float]] = {period: [0.0, 0.0] for period in periods}
     opening_adjustments: dict[tuple[int, int], float] = {}
     opening_debit = opening_credit = 0.0
-    for (year, month), row in period_rows:
+    period_movements: list[tuple[Optional[tuple[int, int, int]], float]] = []
+    source_summary: dict[tuple[str, str], list[float]] = {}
+    # Period-start boundary: an opening-type voucher is carried opening
+    # balance only when dated at/before the start of the selected period
+    # (and in the first displayed month). A transaction dated before an
+    # explicit period start (e.g. 16/07/2025 for FY from 17/07/2025) is
+    # opening brought forward — in the normal flow it is already excluded
+    # by the period filter and included in data["opening_balance"], never
+    # counted twice. Opening-type vouchers dated after the start, in any
+    # month, are period movement distinguished by their actual Source.
+    _period_start: Optional[tuple[int, int, int]] = None
+    if is_english and period_info.get("period_specified"):
+        _m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", str(period_info.get("from") or "")[:10])
+        if _m:
+            _period_start = (int(_m.group(1)), int(_m.group(2)), int(_m.group(3)))
+    elif not is_english and period_info.get("period_specified") and periods and periods[0][0]:
+        _period_start = (periods[0][0], periods[0][1], 1)
+    if _period_start is None:
+        _all_dates = [_full_date_tuple(r) for _p, r in resolved_rows]
+        _all_dates = [d for d in _all_dates if d]
+        if _all_dates:
+            _period_start = min(_all_dates)
+    pre_opening_adjustment = 0.0
+    for (year, month), row in resolved_rows:
         period = (year, month)
-        if year == 0 and years:
-            # A month label without a year is only safe when the data has one fiscal year.
-            if len(years) != 1:
-                return None, "Cannot assign BS months without years across multiple fiscal years."
-            fiscal_year = next(iter(years))
-            period = (fiscal_year if month >= 4 else fiscal_year + 1, month)
-        if period not in totals:
-            return None, f"BS period {year}/{month:02d} falls outside the detected fiscal-year range."
         debit = amount(row, ("LocalDrAmt", "DrAmt", "Debit Amount", "Debit"))
         credit = amount(row, ("LocalCrAmt", "CrAmt", "Credit Amount", "Credit"))
         source = field_value(row, {"source", "vouchertype", "transactiontype"})
-        if accounting.is_opening_source(source):
-            opening_adjustments[period] = _r2(
-                opening_adjustments.get(period, 0.0) + debit - credit
-            )
+        _is_opening_source = accounting.is_opening_source(source)
+        _rec_date = _full_date_tuple(row)
+        _is_pre_range = bool(periods and periods[0][0] and period[0] and period < periods[0])
+        _carried_opening = bool(
+            _is_opening_source
+            and (_is_pre_range
+                 or (period == periods[0]
+                     and (_rec_date is None or _period_start is None or _rec_date <= _period_start)))
+        )
+        _treatment = (
+            "Opening balance" if _carried_opening
+            else "Opening-source (in period)" if _is_opening_source
+            else "Period transaction"
+        )
+        _bucket = source_summary.setdefault((str(source or "Unknown"), _treatment), [0.0, 0.0])
+        _bucket[0] += debit
+        _bucket[1] += credit
+        if _carried_opening:
+            if period in totals:
+                opening_adjustments[period] = _r2(
+                    opening_adjustments.get(period, 0.0) + debit - credit
+                )
+            else:
+                # Carried opening dated before the first displayed month
+                # (e.g. Ashadh opening voucher for a Shrawan-start FY):
+                # it is the opening balance, never a period movement.
+                pre_opening_adjustment = _r2(pre_opening_adjustment + debit - credit)
             opening_debit = _r2(opening_debit + debit)
             opening_credit = _r2(opening_credit + credit)
             continue
+        if period not in totals:
+            return None, f"BS period {year}/{month:02d} falls outside the detected fiscal-year range."
         totals[period][0] += debit
         totals[period][1] += credit
+        period_movements.append((_rec_date, _r2(debit - credit)))
 
     calculated_debit = _r2(sum(amounts[0] for amounts in totals.values()))
     calculated_credit = _r2(sum(amounts[1] for amounts in totals.values()))
@@ -3396,9 +3856,46 @@ def _render_monthly_ledger(data: dict, config=None) -> tuple[Optional[str], Opti
         value = _r2(value)
         return (value, 0.0) if value >= 0 else (0.0, abs(value))
 
+    def _fmt_ad_date(iso) -> str:
+        try:
+            return datetime.strptime(str(iso or "")[:10], "%Y-%m-%d").strftime("%d/%m/%Y")
+        except (TypeError, ValueError):
+            return ""
+
+    def _bs_miti_date(row: dict) -> Optional[tuple[int, int, int]]:
+        return _full_date_tuple(row)
+
+    def _bs_period_bounds() -> tuple[str, str]:
+        """Actual BS dates present in the data for the first/last displayed
+        BS months. Falls back to a month-year label (never an invented day)
+        when the source records carry no Nepali Miti day for that month."""
+        if not periods:
+            return "", ""
+
+        def _label(period: tuple[int, int]) -> str:
+            name = month_names[period[1] - 1]
+            return f"{name} {period[0]}" if period[0] else name
+
+        def _fmt(day_tuple: tuple[int, int, int]) -> str:
+            return f"{day_tuple[2]:02d}/{day_tuple[1]:02d}/{day_tuple[0]}"
+
+        first_dates = [_bs_miti_date(row) for period, row in resolved_rows if period == periods[0]]
+        last_dates = [_bs_miti_date(row) for period, row in resolved_rows if period == periods[-1]]
+        first_dates = [d for d in first_dates if d]
+        last_dates = [d for d in last_dates if d]
+        from_disp = _fmt(min(first_dates)) if first_dates else _label(periods[0])
+        to_disp = _fmt(max(last_dates)) if last_dates else _label(periods[-1])
+        return from_disp, to_disp
+
     ledger = _md_text_cell(data.get("gldesc") or data.get("ledger") or "Ledger")
     meta = []
-    for label, value in (("Group", data.get("grpdesc")), ("Category", data.get("catagory")),
+    _code_val = data.get("code") or data.get("account_code")
+    if not _code_val:
+        for _row in (data.get("records") or []):
+            _code_val = field_value(_row, {"code", "accountcode"})
+            if _code_val:
+                break
+    for label, value in (("Code", _code_val), ("Group", data.get("grpdesc")), ("Category", data.get("catagory")),
                          ("Type", data.get("account_type"))):
         if str(value or "").strip():
             meta.append(f"{label}: {_md_text_cell(value)}")
@@ -3409,7 +3906,7 @@ def _render_monthly_ledger(data: dict, config=None) -> tuple[Optional[str], Opti
     report_meta = _report_meta(
         config, "Monthly Ledger", from_date=period_from, to_date=period_to,
         as_of=period_to, subtitle=f"Ledger: {ledger}",
-        view="All 12 Nepali (BS) months",
+        view=f"{len(periods)} English (Gregorian) months" if is_english else f"{len(periods)} Nepali (BS) months",
         heading=f"{ledger} — Monthly Ledger",
         filters="; ".join(meta) if meta else None,
         grouped_headers=[
@@ -3419,20 +3916,60 @@ def _render_monthly_ledger(data: dict, config=None) -> tuple[Optional[str], Opti
             {"label": "Closing", "span": 2},
         ],
         notes=["Next month's opening equals the previous month's closing.",
-               "Opening-source vouchers are carried as opening balance, not period debit."],
+               "Opening-source vouchers at/before the period start are carried as opening balance; "
+               "opening-source vouchers dated inside the period are shown as period movement by actual Source."]
+        + ([] if is_english else [
+            "Print Date/Time uses the system (Gregorian) clock; no BS conversion utility is available in the source data."]),
     )
+    # Monthly-ledger-only header dates in the selected calendar (other
+    # reports keep the generic ISO header). English: DD/MM/YYYY from the
+    # actual period dates. Nepali: actual Nepali Miti dates in the data
+    # (month-year label fallback, never an invented day).
+    if is_english:
+        _from_disp = _fmt_ad_date(period_from)
+        _to_disp = _fmt_ad_date(period_to)
+        if _from_disp:
+            report_meta["from_date"] = _from_disp
+        if _to_disp:
+            report_meta["to_date"] = _to_disp
+            report_meta["as_of_date"] = _to_disp
+        if _from_disp and _to_disp:
+            report_meta["financial_year"] = f"{_from_disp} - {_to_disp}"
+        report_meta["print_datetime"] = datetime.now().strftime("%d/%m/%Y %I:%M %p")
+    else:
+        _bs_from, _bs_to = _bs_period_bounds()
+        if _bs_from:
+            report_meta["from_date"] = _bs_from
+        if _bs_to:
+            report_meta["to_date"] = _bs_to
+            report_meta["as_of_date"] = _bs_to
+        if _bs_from and _bs_to:
+            report_meta["financial_year"] = f"{_bs_from} - {_bs_to}"
     lines = _report_header_lines(report_meta)
+    lines = [
+        _line.replace("**Financial Year:**", "**Accounting Period (FY):**")
+             .replace("**Printed:**", "**Print Date/Time:**")
+        for _line in lines
+    ]
     lines += [f"## {ledger} — Monthly Ledger", ""]
     if meta:
         lines += [" | ".join(meta), ""]
     lines.append(_report_marker(report_meta))
+    # Source AI-report layout: grouped Description/Opening/Period/Closing
+    # headers come from report metadata (frontend draws the group row);
+    # sub-headers and the ledger-name row match the source report.
     lines += [
-        "| BS Month | Opening Dr | Opening Cr | Debit | Credit | Period Balance | Closing Dr | Closing Cr |",
+        "| Month | Debit Amt | Credit Amt | Debit Amt | Credit Amt | Balance | Debit Amt | Credit Amt |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        f"| **{ledger}** |  |  |  |  |  |  |  |",
     ]
-    opening = float(data.get("opening_balance") or 0)
-    initial_opening = opening
+    initial_opening = float(data.get("opening_balance") or 0)
+    opening = _r2(initial_opening + pre_opening_adjustment)
     total_debit = total_credit = 0.0
+    _month_labels: list[str] = []
+    _month_debits: list[float] = []
+    _month_credits: list[float] = []
+    _month_closings: list[float] = []
     for year, month in periods:
         opening = _r2(opening + opening_adjustments.get((year, month), 0.0))
         debit, credit = totals[(year, month)]
@@ -3440,7 +3977,7 @@ def _render_monthly_ledger(data: dict, config=None) -> tuple[Optional[str], Opti
         opening_dr, opening_cr = side_amount(opening)
         closing = _r2(opening + debit - credit)
         closing_dr, closing_cr = side_amount(closing)
-        month_label = month_names[month - 1]
+        month_label = en_month_names[month - 1] if is_english else month_names[month - 1]
         if year:
             month_label = f"{month_label} {year}"
         lines.append(
@@ -3448,6 +3985,10 @@ def _render_monthly_ledger(data: dict, config=None) -> tuple[Optional[str], Opti
             f"{debit:,.2f} | {credit:,.2f} | {_r2(debit - credit):,.2f} | "
             f"{closing_dr:,.2f} | {closing_cr:,.2f} |"
         )
+        _month_labels.append(month_label)
+        _month_debits.append(debit)
+        _month_credits.append(credit)
+        _month_closings.append(_r2(closing))
         opening = closing
         total_debit = _r2(total_debit + debit)
         total_credit = _r2(total_credit + credit)
@@ -3457,7 +3998,11 @@ def _render_monthly_ledger(data: dict, config=None) -> tuple[Optional[str], Opti
             "The BS monthly closing balance does not reconcile with the selected ledger balance. "
             "Refresh the MyOMS finance source before using this monthly report."
         )
-    opening_dr, opening_cr = side_amount(initial_opening)
+    # Total opening must include the first month's opening-source vouchers,
+    # or Opening + Period != Closing whenever an opening balance was carried in.
+    effective_opening = _r2(initial_opening + pre_opening_adjustment
+                            + (opening_adjustments.get(periods[0], 0.0) if periods else 0.0))
+    opening_dr, opening_cr = side_amount(effective_opening)
     closing_dr, closing_cr = side_amount(opening)
     lines.append(
         f"| **Total** | **{opening_dr:,.2f}** | **{opening_cr:,.2f}** | "
@@ -3465,6 +4010,55 @@ def _render_monthly_ledger(data: dict, config=None) -> tuple[Optional[str], Opti
         f"**{_r2(total_debit - total_credit):,.2f}** | "
         f"**{closing_dr:,.2f}** | **{closing_cr:,.2f}** |"
     )
+    if out is not None:
+        # Period-bounded charts/KPIs for the caller (same boundaries as the
+        # table; never all-history records). Daily balances run from the
+        # effective opening over actual in-period transaction dates only.
+        _daily_net: dict[tuple[int, int, int], float] = {}
+        for _rec_date, _net in period_movements:
+            if _rec_date is not None:
+                _daily_net[_rec_date] = _r2(_daily_net.get(_rec_date, 0.0) + _net)
+        _daily_labels: list[str] = []
+        _daily_values: list[float] = []
+        _running = effective_opening
+        for _rec_date in sorted(_daily_net):
+            _running = _r2(_running + _daily_net[_rec_date])
+            _daily_labels.append(f"{_rec_date[2]:02d}/{_rec_date[1]:02d}/{_rec_date[0]}")
+            _daily_values.append(_running)
+        _charts = []
+        if _daily_labels:
+            _charts.append({
+                "type": "line", "title": "Balance by Date",
+                "labels": _daily_labels,
+                "series": [{"name": "Closing Balance", "data": _daily_values}],
+            })
+        _charts.append({
+            "type": "line", "title": "Closing by Month",
+            "labels": _month_labels,
+            "series": [{"name": "Closing Balance", "data": _month_closings}],
+        })
+        _charts.append({
+            "type": "bar", "title": "Value by Period",
+            "labels": _month_labels,
+            "series": [
+                {"name": "Debit", "data": _month_debits},
+                {"name": "Credit", "data": _month_credits},
+            ],
+        })
+        out.update({
+            "charts": _charts,
+            "opening_balance": effective_opening,
+            "opening_brought_forward": _r2(initial_opening),
+            "period_debit": total_debit,
+            "period_credit": total_credit,
+            "closing_balance": _r2(opening),
+            "record_count": len(resolved_rows),
+            "source_summary": [
+                {"source": _src, "treatment": _treat,
+                 "debit": _r2(_vals[0]), "credit": _r2(_vals[1])}
+                for (_src, _treat), _vals in sorted(source_summary.items())
+            ],
+        })
     return "\n".join(lines), None
 
 
@@ -3478,6 +4072,13 @@ def _deterministic_dashboard_result(routed: dict, full_messages: list[dict],
     charts = list(routed.get("charts") or [])
     kpis = routed.get("kpis") or []
     if chart_only(injected):
+        if routed.get("monthly_ledger"):
+            # Monthly Ledger is a table report in both calendars: never swap
+            # it for a chart or append voucher/category/source sections.
+            answer, error = _render_monthly_ledger(data, config, routed.get("monthly_calendar"))
+            if error:
+                return {"error": error}
+            return {"answer": answer, "messages": injected, "charts": [], "kpis": []}
         charts = charts[:1]
         for ch in charts:
             ch["show_table"] = False
@@ -3491,9 +4092,14 @@ def _deterministic_dashboard_result(routed: dict, full_messages: list[dict],
         or _affirmative_chart_request(latest_user_message)
     )
     if routed.get("monthly_ledger"):
-        answer, error = _render_monthly_ledger(data, config)
+        answer, error = _render_monthly_ledger(data, config, routed.get("monthly_calendar"))
         if error:
             return {"error": error}
+        # Keep only the monthly table (+ report header/actions in the UI):
+        # no dashboard charts, KPI cards or voucher/source summary sections
+        # are appended to a Monthly Ledger in either calendar.
+        charts = []
+        kpis = []
     else:
         answer = _render_ledger_dashboard(data, include_dashboard_details, config)
     if table_only(injected):
@@ -3960,7 +4566,14 @@ def _topn_intent(tools, message: str, full_messages: list[dict] = None) -> Optio
         n = _num_word.get(_mw.group(1), 10) if _mw else 10
     n = max(1, min(n, 100))
     if "outstanding" in low or "closing" in low or "balance" in low:
-        metric = "closing"
+        # Side-specific closing asks must not collapse into the generic
+        # (largest-debit) closing ranking.
+        if "credit" in low:
+            metric = "closing_credit"
+        elif "debit" in low:
+            metric = "closing_debit"
+        else:
+            metric = "closing"
     elif "credit" in low:
         metric = "credit"
     elif "net" in low:
@@ -4216,6 +4829,10 @@ def _daily_balance_intent(tools, message: str, full_messages: list[dict] = None)
     text = message or ""
     low = text.lower()
     if "trial balance" in low or "balance sheet" in low:
+        return None
+    if "compar" in low:
+        # "compare opening and closing balances" is a dashboard summary
+        # (opening / period / closing), not a date-wise running ledger.
         return None
     wants = (
         ("opening" in low and "closing" in low)
@@ -4651,12 +5268,9 @@ def _render_trial_balance(data: dict, tools, config=None) -> str:
             f"Undated entries {'included' if undated.get('included') else 'excluded'}; "
             f"stock normalisation {'on' if (data.get('stock_adjustments') or {}).get('normalize_stock') else 'off'}"
         ),
-        grouped_headers=[
-            {"label": "Description", "span": 3},
-            {"label": "Opening", "span": 2},
-            {"label": "Period", "span": 2},
-            {"label": "Closing", "span": 2},
-        ],
+        # No grouped/empty header row on the Trial Balance: the single
+        # column-header row below carries the full labels.
+        grouped_headers=[],
         notes=[
             "Closing Dr./Cr. are balances; Period Dr./Cr. are gross movements.",
             "Undated rows are disclosed separately and are never silently dropped.",
@@ -4712,17 +5326,16 @@ def _render_trial_balance(data: dict, tools, config=None) -> str:
 
     lines.append(_report_marker(meta))
     lines += [
-        "| S.N. | Account Code | Account Name | Opening Dr. | Opening Cr. | Period Dr. | Period Cr. | Closing Dr. | Closing Cr. |",
-        "| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Code | Account Name | Opening Dr | Opening Cr | Period Dr | Period Cr | Closing Dr | Closing Cr |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
-    for index, r in enumerate(data.get("rows") or [], 1):
+    for r in data.get("rows") or []:
         is_total = str(r.get("name") or "").upper() == "TOTAL"
         name = "**TOTAL**" if is_total else _md_text_cell(r.get("name") or "")
         code = "" if is_total else _md_text_cell(r.get("code") or "")
-        sn = "" if is_total else str(index)
         lines.append(
-            "| {sn} | {code} | {name} | {odr:,.2f} | {ocr:,.2f} | {pdr:,.2f} | {pcr:,.2f} | {cdr:,.2f} | {ccr:,.2f} |".format(
-                sn=sn, code=code, name=name,
+            "| {code} | {name} | {odr:,.2f} | {ocr:,.2f} | {pdr:,.2f} | {pcr:,.2f} | {cdr:,.2f} | {ccr:,.2f} |".format(
+                code=code, name=name,
                 odr=float(r.get("opening_dr") or 0), ocr=float(r.get("opening_cr") or 0),
                 pdr=float(r.get("period_debit", r.get("debit")) or 0),
                 pcr=float(r.get("period_credit", r.get("credit")) or 0),
@@ -4842,6 +5455,386 @@ def _bs_equity_category(group) -> str:
     if re.search(r"reserve|resurve|surplus|retained", g):
         return "Reserves & Surplus"
     return "Other Equity"
+
+
+def _bs_entry_value(entry, *keys) -> float:
+    """First present numeric value among ``keys`` in a report entry (0.0)."""
+    for key in keys:
+        if isinstance(entry, dict) and entry.get(key) is not None:
+            try:
+                return float(entry.get(key) or 0)
+            except (TypeError, ValueError):
+                return 0.0
+    return 0.0
+
+
+def _bs_balance_status(balanced, difference) -> tuple[str, bool]:
+    """('Balanced'|'Not Balanced', is_balanced).
+
+    The tool's explicit flag wins; otherwise the books' own difference is
+    judged with the same 0.005 tally tolerance the tool uses. The difference
+    is only ever reported, never adjusted away.
+    """
+    if balanced is True:
+        return "Balanced", True
+    if balanced is False:
+        return "Not Balanced", False
+    ok = abs(float(difference or 0)) < 0.005
+    return ("Balanced" if ok else "Not Balanced"), ok
+
+
+def _bs_validation_flags(rows_by_section: dict) -> list[str]:
+    """Review flags (display only) for a Balance Sheet's account groups.
+
+    ``rows_by_section`` maps a section label to ``(group, balance)`` pairs
+    using natural-sign closing balances. Flags — never adjustments or
+    exclusions — negative balances, possibly duplicated groups (same group
+    listed twice, or in two sections) and potentially overlapping
+    parent/child groups (one group's name is a whole-word prefix of
+    another's, e.g. CAPITAL / CAPITAL A/C), where both being totalled
+    could double-count.
+    """
+    flags: list[str] = []
+    seen: dict[str, str] = {}
+    all_rows: list[tuple[str, str]] = []
+    for section, rows in (rows_by_section or {}).items():
+        for group, balance in rows or []:
+            name = str(group or "").strip()
+            if not name:
+                continue
+            try:
+                bal = float(balance or 0)
+            except (TypeError, ValueError):
+                bal = 0.0
+            if bal < -0.005:
+                flags.append(
+                    f"⚠ Negative balance for review — {section}: "
+                    f"{_md_text_cell(name)} ({bal:,.2f})")
+            key = accounting.name_key(name)
+            if key in seen:
+                flags.append(
+                    "⚠ Possibly duplicated account group — "
+                    f"'{_md_text_cell(seen[key])}' and '{_md_text_cell(name)}' "
+                    f"({section}) look like the same group; verify they are "
+                    "not counted twice or shown in two sections.")
+            else:
+                seen[key] = name
+            all_rows.append((section, name))
+    norms = [(g, accounting.normalize_name(g)) for _s, g in all_rows]
+    for i, (g1, n1) in enumerate(norms):
+        for g2, n2 in norms[i + 1:]:
+            if n1 and n2 and n1 != n2 and (n2.startswith(n1 + " ") or n1.startswith(n2 + " ")):
+                flags.append(
+                    "⚠ Possibly overlapping account groups — "
+                    f"'{_md_text_cell(g1)}' and '{_md_text_cell(g2)}' look like a "
+                    "parent/child pair; verify the child group is not also "
+                    "included in the parent group's total.")
+    # Preserve order, drop exact repeats from the pair scan.
+    return list(dict.fromkeys(flags))
+
+
+def _bs_fy_end_dates(tools, count: int = 2) -> list[tuple[int, str]]:
+    """Latest completed BS fiscal-year end dates from the dataset itself.
+
+    Paired source dates only: the last Ashadh (BS month 03) AD date present
+    per BS year, newest first. Returns [(bs_year, iso_end), ...]; never
+    guessed from a calendar conversion.
+    """
+    try:
+        count = max(1, min(int(count or 2), 5))
+    except (TypeError, ValueError):
+        count = 2
+    try:
+        res = tools.run_sql(
+            'SELECT substr("Nepali Miti",7,4) AS bsy, MAX(VDate_iso) AS end_d FROM data '
+            'WHERE "Nepali Miti" IS NOT NULL AND substr("Nepali Miti",4,2) = \'03\' '
+            f'GROUP BY bsy ORDER BY bsy DESC LIMIT {count}')
+        rows = (res.data or []) if getattr(res, "success", False) else []
+    except Exception:
+        return []
+    out: list[tuple[int, str]] = []
+    for row in rows:
+        try:
+            bs_year = int(str(row.get("bsy") or "")[:4])
+            end_d = str(row.get("end_d") or "")[:10]
+            date.fromisoformat(end_d)
+        except (TypeError, ValueError):
+            continue
+        # Ashadh Y ends FY (Y-1): e.g. Ashadh 2083 -> FY2082 (2082/83).
+        fy_year = bs_year - 1
+        if 2070 <= fy_year <= 2100:
+            out.append((fy_year, end_d))
+    return out
+
+
+def _fy_label_bs(bs_year: int) -> str:
+    return f"{bs_year}/{(bs_year + 1) % 100:02d}"
+
+
+def _is_two_year_compare_intent(message: str, needle: str) -> bool:
+    low = (message or "").lower()
+    if needle not in low:
+        return False
+    return bool(
+        "compar" in low
+        or "two financial" in low
+        or "both years" in low
+        or "dono saal" in low
+        or "pichla saal" in low
+        or "previous year" in low
+        or "last year" in low
+    )
+
+
+def _render_bs_compare(year_payloads, tools, config=None) -> str:
+    """Comparative Balance Sheet for two BS fiscal years (oldest first).
+
+    Balances are each year's natural-sign group balances from
+    balance_sheet_pnl; nothing is forced to balance.
+    """
+    labels = [_fy_label_bs(y) for y, _p in year_payloads]
+    meta = _report_meta(
+        config, "Balance Sheet", to_date=year_payloads[-1][1].get("as_of") or None,
+        as_of=year_payloads[-1][1].get("as_of") or None,
+        view="Balance Sheet – Comparative",
+        heading=f"Balance Sheet – Comparative ({labels[0]} vs {labels[1]})",
+        notes=["Amounts are in Rs. (NPR); negative balances are shown with a minus sign.",
+               "Each column is the cumulative balance at that fiscal-year end (Ashadh last day in source data)."],
+    )
+    lines = _report_header_lines(meta)
+    lines.append(_report_marker(meta))
+
+    def _money(v) -> str:
+        return f"{float(v or 0):,.2f}"
+
+    for section, key in (("ASSETS", "assets"), ("LIABILITIES", "liabilities"), ("EQUITY", "equity")):
+        per_year = []
+        for _y, payload in year_payloads:
+            entries = ((payload.get("balance_sheet") or {}).get(key) or [])
+            per_year.append({str(e.get("group") or ""): float(e.get("balance") or 0) for e in entries})
+        groups = sorted(set(per_year[0]) | set(per_year[1]), key=str.lower)
+        if not groups:
+            continue
+        lines += [f"## {section}", "",
+                  f"| Group | {labels[0]} | {labels[1]} | Change |",
+                  "| --- | ---: | ---: | ---: |"]
+        total_old = total_new = 0.0
+        for group in groups:
+            old_v = _r2(per_year[0].get(group, 0.0))
+            new_v = _r2(per_year[1].get(group, 0.0))
+            total_old += old_v
+            total_new += new_v
+            lines.append(
+                f"| {_md_text_cell(group)} | {_money(old_v)} | {_money(new_v)} | {_money(_r2(new_v - old_v))} |")
+        lines.append(
+            f"| **Total {section.title()}** | **{_money(_r2(total_old))}** | **{_money(_r2(total_new))}** | **{_money(_r2(total_new - total_old))}** |")
+        lines.append("")
+    for _y, payload in year_payloads:
+        _bs = payload.get("balance_sheet") or {}
+        _label, _is_bal = _bs_balance_status(payload.get("balanced"), float(payload.get("mismatch") or 0))
+        lines.append(
+            f"**FY {_fy_label_bs(_y)} (as of {payload.get('as_of')}):** Assets Rs. {_money(_bs.get('total_assets'))} | "
+            f"Liabilities Rs. {_money(_bs.get('total_liabilities'))} | Equity Rs. {_money(_bs.get('total_equity'))} | "
+            f"Status: {_label}")
+    return "\n".join(lines)
+
+
+def _render_tb_compare(year_payloads, config=None) -> str:
+    """Comparative Trial Balance closings for two BS fiscal years."""
+    labels = [_fy_label_bs(y) for y, _p in year_payloads]
+    meta = _report_meta(
+        config, "Trial Balance", to_date=year_payloads[-1][1].get("as_of") or None,
+        as_of=year_payloads[-1][1].get("as_of") or None,
+        view="Trial Balance – Comparative",
+        heading=f"Trial Balance – Comparative ({labels[0]} vs {labels[1]})",
+        grouped_headers=[],
+        notes=["Closing Dr./Cr. are balances at each fiscal-year end (Ashadh last day in source data).",
+               "Change is the net Dr movement (closing signed balance difference)."],
+    )
+    lines = _report_header_lines(meta)
+    lines.append(_report_marker(meta))
+    lines.append("| Code | Account Name | " + " | ".join(
+        f"{lab} Closing Dr | {lab} Closing Cr" for lab in labels) + " | Change (Dr) |")
+    lines.append("| --- | --- |" + " ---: |" * (2 * len(labels)) + " ---: |")
+
+    def _by_name(payload):
+        return {str(r.get("name") or ""): r for r in (payload.get("rows") or [])
+                if str(r.get("name") or "").upper() != "TOTAL"}
+
+    maps = [_by_name(p) for _y, p in year_payloads]
+    names = sorted(set(maps[0]) | set(maps[1]), key=str.lower)
+    totals = [[0.0, 0.0] for _ in year_payloads]
+    for name in names:
+        cells = []
+        signed = []
+        for idx, mp in enumerate(maps):
+            row = mp.get(name) or {}
+            dr_v = float(row.get("dr_balance") or 0)
+            cr_v = float(row.get("cr_balance") or 0)
+            totals[idx][0] += dr_v
+            totals[idx][1] += cr_v
+            signed.append(float(row.get("closing") or 0))
+            cells += [f"{dr_v:,.2f}", f"{cr_v:,.2f}"]
+        code = str((maps[1].get(name) or maps[0].get(name) or {}).get("code") or "")
+        lines.append(
+            f"| {_md_text_cell(code)} | {_md_text_cell(name)} | " + " | ".join(cells)
+            + f" | {_r2(signed[1] - signed[0]):,.2f} |")
+    total_cells = " | ".join(
+        f"**{totals[i][0]:,.2f}** | **{totals[i][1]:,.2f}**" for i in range(len(totals)))
+    change_total = _r2((totals[1][0] - totals[1][1]) - (totals[0][0] - totals[0][1]))
+    lines.append(f"|  | **TOTAL** | {total_cells} | **{change_total:,.2f}** |")
+    for (year, payload), lab in zip(year_payloads, labels):
+        _label, _is_bal = _bs_balance_status(payload.get("balanced"), float(payload.get("difference") or 0))
+        lines.append(
+            f"**FY {lab} (as of {payload.get('as_of')}):** Closing Dr Rs. {float(payload.get('closing_debit_balance') or 0):,.2f} | "
+            f"Closing Cr Rs. {float(payload.get('closing_credit_balance') or 0):,.2f} | Status: {_label}")
+    return "\n".join(lines)
+
+
+def _is_periodic_balance_sheet_intent(message: str) -> bool:
+    """Periodic (opening / movement / closing) Balance Sheet ask?
+
+    True for an explicit 'periodic balance sheet' (also 'period-wise') or a
+    Balance Sheet ask carrying an explicit from-to date range. A single
+    as-of date stays a Normal Balance Sheet.
+    """
+    text = message or ""
+    low = text.lower()
+    if "balance sheet" not in low:
+        return False
+    if re.search(r"\bperiodic\b|\bperiod[-\s]?wise\b", low):
+        return True
+    if re.search(r"\bfrom\b.*\bto\b|\bbetween\b.*\band\b", low):
+        from_date, to_date = _extract_date_range(text)
+        return bool(from_date and to_date)
+    return False
+
+
+def _build_periodic_balance_sheet_data(tools, from_date, to_date,
+                                       group_mapping=None):
+    """Opening / period-movement / closing balances per Balance Sheet group.
+
+    Built only from the existing ``balance_sheet_pnl`` tool — cumulative
+    balances before ``from_date`` (opening), the in-period call (movement,
+    debit and credit kept separate) and cumulative to ``to_date``
+    (closing). Each group's section (asset/liability/equity) is fixed from
+    its closing bucket so a group is never shown in two sections, and its
+    balances are converted to that section's natural sign from the raw
+    debit/credit sums. A group absent at a stage contributes 0.00 there;
+    nothing is estimated. Returns None when any tool call fails.
+    """
+    if tools is None or not from_date or not to_date:
+        return None
+    try:
+        start = date.fromisoformat(str(from_date)[:10])
+        end = date.fromisoformat(str(to_date)[:10])
+    except ValueError:
+        return None
+    if end < start:
+        start, end = end, start
+
+    def _call(**kwargs):
+        result = tools.balance_sheet_pnl(group_mapping=group_mapping, **kwargs)
+        if result is None or not getattr(result, "success", False):
+            return None
+        return result.to_dict().get("data") or {}
+
+    try:
+        opening = _call(as_of_date=(start - timedelta(days=1)).isoformat())
+        closing = _call(as_of_date=end.isoformat())
+        period = _call(from_date=start.isoformat(), to_date=end.isoformat())
+    except Exception:
+        return None
+    if opening is None or closing is None or period is None:
+        return None
+
+    def _bucket_map(payload, include_pl=False):
+        """group -> (kind, entry) across every bucket of a BS/P&L payload."""
+        mapped: dict[str, tuple[str, dict]] = {}
+        bs = payload.get("balance_sheet") or {}
+        for kind, key in (("asset", "assets"), ("liability", "liabilities"),
+                          ("equity", "equity")):
+            for e in bs.get(key) or []:
+                mapped[str(e.get("group") or "")] = (kind, e)
+        if include_pl:
+            pl = payload.get("profit_loss") or {}
+            for kind, key in (("income", "income"), ("expense", "expenses")):
+                for e in pl.get(key) or []:
+                    mapped[str(e.get("group") or "")] = (kind, e)
+        return mapped
+
+    opening_map = _bucket_map(opening)
+    closing_map = _bucket_map(closing)
+    period_map = _bucket_map(period, include_pl=True)
+
+    buckets: dict[str, list[dict]] = {"asset": [], "liability": [], "equity": []}
+    for group in sorted(set(opening_map) | set(closing_map) | set(period_map),
+                        key=str.lower):
+        o_kind, o_entry = opening_map.get(group, (None, None))
+        c_kind, c_entry = closing_map.get(group, (None, None))
+        p_kind, p_entry = period_map.get(group, (None, None))
+        kind = c_kind or o_kind or p_kind
+        if kind not in buckets:
+            continue  # income/expense groups belong to the period P&L below
+        sign = 1.0 if kind == "asset" else -1.0  # asset: Dr-Cr; Liab/Equity: Cr-Dr
+        opening_bal = _r2(sign * (_bs_entry_value(o_entry, "debit")
+                                  - _bs_entry_value(o_entry, "credit")))
+        closing_bal = _r2(sign * (_bs_entry_value(c_entry, "debit")
+                                  - _bs_entry_value(c_entry, "credit")))
+        p_dr = _bs_entry_value(p_entry, "period_debit", "debit")
+        p_cr = _bs_entry_value(p_entry, "period_credit", "credit")
+        movement = _r2(sign * (p_dr - p_cr))
+        entry = {
+            "group": group,
+            "opening_balance": opening_bal,
+            "period_debit": _r2(p_dr),
+            "period_credit": _r2(p_cr),
+            "period_movement": movement,
+            "closing_balance": closing_bal,
+        }
+        assumed = (c_entry or o_entry or {}).get("assumed")
+        if assumed:
+            entry["assumed"] = assumed
+        # Genuine check (not forced): opening + movement must equal closing.
+        recon_diff = _r2(opening_bal + movement - closing_bal)
+        if abs(recon_diff) > 0.02:
+            entry["reconciliation_difference"] = recon_diff
+        buckets[kind].append(entry)
+
+    opening_bs = opening.get("balance_sheet") or {}
+    closing_bs = closing.get("balance_sheet") or {}
+    period_pl = period.get("profit_loss") or {}
+    warnings: list[str] = []
+    for payload in (opening, closing, period):
+        for w in payload.get("warnings") or []:
+            if w not in warnings:
+                warnings.append(w)
+    return {
+        "from_date": start.isoformat(), "to_date": end.isoformat(),
+        "as_of": end.isoformat(),
+        "assets": buckets["asset"], "liabilities": buckets["liability"],
+        "equity": buckets["equity"],
+        "opening_total_assets": _r2(opening_bs.get("total_assets")),
+        "opening_total_liabilities": _r2(opening_bs.get("total_liabilities")),
+        "opening_total_equity": _r2(opening_bs.get("total_equity")),
+        "closing_total_assets": _r2(closing_bs.get("total_assets")),
+        "closing_total_liabilities": _r2(closing_bs.get("total_liabilities")),
+        "closing_total_equity": _r2(closing_bs.get("total_equity")),
+        "opening_net_profit": _r2((opening.get("profit_loss") or {}).get("net_profit")),
+        "closing_net_profit": _r2((closing.get("profit_loss") or {}).get("net_profit")),
+        "period_net_profit": _r2(period_pl.get("net_profit")),
+        "profit_loss_period": {
+            "total_income": _r2(period_pl.get("total_income")),
+            "total_expenses": _r2(period_pl.get("total_expenses")),
+            "net_profit": _r2(period_pl.get("net_profit")),
+        },
+        "opening_mismatch": opening.get("mismatch"),
+        "mismatch": closing.get("mismatch"),
+        "closing_mismatch": closing.get("mismatch"),
+        "balanced": closing.get("balanced"),
+        "opening_balanced": opening.get("balanced"),
+        "warnings": warnings,
+    }
 
 
 def _account_bs_classification(row: dict, group_mapping=None):
@@ -4986,15 +5979,28 @@ def _render_account_balance_sheet(tb_data: dict, tools, config=None,
     return "\n".join(lines)
 
 
-def _render_balance_sheet(data: dict, tools, config=None) -> str:
+def _render_balance_sheet(data: dict, tools, config=None, periodic_data=None,
+                          periodic: bool = False) -> str:
+    """Normal Balance Sheet (cumulative to the as-of date) + Profit & Loss.
+
+    ``periodic_data`` / ``periodic=True`` delegates to the Periodic format
+    (opening / period movement / closing per group) instead.
+    """
+    if periodic_data is not None:
+        return _render_periodic_balance_sheet(periodic_data, tools, config)
+    if periodic:
+        return _render_periodic_balance_sheet(data, tools, config)
     bs = data.get("balance_sheet") or {}
     pl = data.get("profit_loss") or {}
     _as_of = str(data.get("as_of") or "")
     meta = _report_meta(
         config, "Balance Sheet", to_date=_as_of or None, as_of=_as_of or None,
-        view="Balance Sheet & Profit/Loss",
-        heading=f"Balance Sheet — as of {_as_of}" if _as_of else "Balance Sheet — full period",
+        view="Balance Sheet – Normal",
+        heading=(f"Balance Sheet – Normal — as of {_as_of}" if _as_of
+                 else "Balance Sheet – Normal — full period"),
         notes=["Assets = Liabilities + Equity (+ current-year profit/loss).",
+               "Amounts are in Rs. (NPR); negative balances are shown with a "
+               "minus sign and flagged for review under Validation.",
                "Undated entries are excluded from dated totals and disclosed separately."],
     )
     total_assets = float(bs.get("total_assets") or 0)
@@ -5035,10 +6041,16 @@ def _render_balance_sheet(data: dict, tools, config=None) -> str:
         return [(t, grouped[t]) for t in order if grouped.get(t)]
 
     lines = _report_header_lines(meta)
+    _title_line = "**Report Title:** Balance Sheet – Normal"
+    if _as_of:
+        _title_line += f" | **As On Date:** {_as_of}"
+    lines += [_title_line, ""]
+    _status_label, _is_balanced = _bs_balance_status(data.get("balanced"), difference)
     lines += [
         f"**Total Assets:** {total_assets:,.2f} | **Total Liabilities:** {total_liab:,.2f}",
         f"**Total Equity:** {total_equity_incl:,.2f} | **Net Profit/(Loss):** {net_profit:,.2f}",
         f"**Balance Sheet Difference:** {difference:,.2f}",
+        f"**Balance Sheet Status:** {_status_label}" + (" ✓" if _is_balanced else " ⚠"),
     ]
     if data.get("balanced") is True:
         lines.append("**Balance Sheet tally ✓** — Assets = Liabilities + Equity (+ profit)")
@@ -5046,13 +6058,10 @@ def _render_balance_sheet(data: dict, tools, config=None) -> str:
         lines.append(f"**Balance Sheet mismatch ⚠** — Difference (Assets − Liabilities − Equity): {difference:,.2f}")
     lines.append("")
 
-    for _title, _entries in _by_category(
-            bs.get("assets"), _bs_asset_category,
-            ["Non-current Assets", "Cash and Bank", "Inventory", "Sundry Debtors",
-             "Current Assets", "Other Assets"]):
-        _category_section(_title, _entries, lines)
-    lines.append(f"**Total Assets:** {total_assets:,.2f}")
-    lines.append("")
+    # Liabilities first (Capital & Reserves sit on this side, as in a
+    # traditional Balance Sheet), then Assets. Totals are the tool's own;
+    # presentation order only.
+    lines += ["## LIABILITIES", ""]
     for _title, _entries in _by_category(
             bs.get("liabilities"), _bs_liability_category,
             ["Non-current Liabilities", "Current Liabilities", "Loans",
@@ -5075,6 +6084,59 @@ def _render_balance_sheet(data: dict, tools, config=None) -> str:
         lines.append("**Balance Sheet tally ✓** — Assets = Liabilities + Equity (+ profit)")
     elif data.get("balanced") is False:
         lines.append(f"**Balance Sheet mismatch ⚠** — Difference: {difference:,.2f}")
+    lines += ["", "## ASSETS", ""]
+    for _title, _entries in _by_category(
+            bs.get("assets"), _bs_asset_category,
+            ["Non-current Assets", "Cash and Bank", "Inventory", "Sundry Debtors",
+             "Current Assets", "Other Assets"]):
+        _category_section(_title, _entries, lines)
+    lines.append(f"**Total Assets:** {total_assets:,.2f}")
+    lines.append("")
+
+    # ---- Final summary + validation (figures are the tool's own) ----
+    lines += ["## Balance Sheet Summary", "",
+              "Amounts are shown in Rs. (NPR) with two decimal places and comma "
+              "separators; negative balances are shown with a minus sign.", ""]
+    lines += [
+        f"**Total Assets:** Rs. {total_assets:,.2f}",
+        f"**Total Liabilities:** Rs. {total_liab:,.2f}",
+        f"**Total Equity:** Rs. {total_equity_incl:,.2f}",
+        f"**Total Liabilities & Equity:** Rs. {total_liab + total_equity_incl:,.2f}",
+        f"**Difference (Assets - Liabilities):** Rs. {total_assets - total_liab:,.2f}",
+        f"**Difference (Assets - Liabilities & Equity):** "
+        f"Rs. {_r2(total_assets - total_liab - total_equity_incl):,.2f}",
+        f"**Balance Sheet Difference:** {difference:,.2f}",
+        f"**Balance Sheet Status:** {_status_label}" + (" ✓" if _is_balanced else " ⚠"),
+        "",
+    ]
+
+    def _listed_sum(key):
+        return _r2(sum(float(e.get("balance") or 0) for e in bs.get(key) or []))
+
+    _flags: list[str] = []
+    _totals_ok = True
+    for _label, _key, _expected in (
+            ("asset", "assets", total_assets), ("liability", "liabilities", total_liab),
+            ("equity (before profit)", "equity", equity_before_profit)):
+        _listed = _listed_sum(_key)
+        if abs(_listed - _expected) > 0.02:
+            _totals_ok = False
+            _flags.append(
+                f"⚠ Listed {_label} group balances sum to Rs. {_listed:,.2f} but the "
+                f"reported total is Rs. {_expected:,.2f}; verify the groups above.")
+    _flags += _bs_validation_flags({
+        "Assets": [(e.get("group"), e.get("balance")) for e in bs.get("assets") or []],
+        "Liabilities": [(e.get("group"), e.get("balance")) for e in bs.get("liabilities") or []],
+        "Equity": [(e.get("group"), e.get("balance")) for e in bs.get("equity") or []],
+    })
+    lines += ["### Validation", ""]
+    if _totals_ok:
+        lines.append("✓ Listed group balances agree with Total Assets, Total "
+                     "Liabilities and Total Equity (before profit) above.")
+    for _flag in _flags:
+        lines.append(f"- {_flag}")
+    lines.append("_A tallied Balance Sheet does not by itself prove every group "
+                 "is classified correctly; classification flags follow._")
 
     # Unmapped groups: classified by balance sign inside the tool totals.
     # Flag them explicitly instead of silently presenting them as mapped.
@@ -5174,6 +6236,433 @@ def _render_balance_sheet(data: dict, tools, config=None) -> str:
         ]
         lines += _undated
     return "\n".join(lines)
+
+
+def _render_periodic_balance_sheet(data: dict, tools, config=None) -> str:
+    """Periodic Balance Sheet: opening / period movement / closing per group.
+
+    Consumes ``_build_periodic_balance_sheet_data`` output (existing
+    ``balance_sheet_pnl`` calls only). Entries may also carry the movement
+    split as ``period_debit``/``period_credit`` (shown separately) with the
+    net ``period_movement`` alongside; balances are natural-sign per
+    section. Every figure comes from ``data`` — nothing is estimated, and
+    rows that do not reconcile (opening + movement != closing) are flagged
+    under Validation instead of being forced to agree.
+    """
+    if not isinstance(data, dict):
+        data = {}
+    _period = data.get("period") or {}
+    from_date = str(data.get("from_date") or _period.get("from") or "")[:10]
+    to_date = str(data.get("to_date") or data.get("as_of") or _period.get("to") or "")[:10]
+    if from_date and to_date:
+        heading = f"Balance Sheet – Periodic — {from_date} to {to_date}"
+    elif to_date:
+        heading = f"Balance Sheet – Periodic — as of {to_date}"
+    else:
+        heading = "Balance Sheet – Periodic"
+    meta = _report_meta(
+        config, "Balance Sheet", from_date=from_date or None,
+        to_date=to_date or None, as_of=to_date or None,
+        view="Balance Sheet – Periodic", heading=heading,
+        grouped_headers=[
+            {"label": "Particulars", "span": 1},
+            {"label": "Opening Balance", "span": 1},
+            {"label": "Period Movement", "span": 3},
+            {"label": "Closing Balance", "span": 1},
+        ],
+        notes=["Opening Balance + Period Movement = Closing Balance for every group.",
+               "Period Debit/Credit are the separate gross movements in the "
+               "period; Period Movement is their net effect in the group's "
+               "natural balance direction.",
+               "Amounts are in Rs. (NPR); negative balances are shown with a "
+               "minus sign and flagged for review under Validation.",
+               "Undated entries are excluded from dated totals and disclosed separately."],
+    )
+
+    def _present(*keys):
+        for key in keys:
+            if data.get(key) is not None:
+                return float(data.get(key) or 0)
+        return None
+
+    def _row(entry, natural):
+        """(opening, period_dr, period_cr, movement, closing) for one group."""
+        opening = _bs_entry_value(entry, "opening_balance", "opening")
+        closing = _bs_entry_value(entry, "closing_balance", "closing", "balance")
+        p_dr = _bs_entry_value(entry, "period_debit", "period_dr", "debit")
+        p_cr = _bs_entry_value(entry, "period_credit", "period_cr", "credit")
+        if entry.get("period_movement") is not None:
+            movement = float(entry.get("period_movement") or 0)
+        elif entry.get("movement") is not None:
+            movement = float(entry.get("movement") or 0)
+        else:
+            movement = natural * (p_dr - p_cr)
+        return opening, p_dr, p_cr, _r2(movement), closing
+
+    assets = data.get("assets") or []
+    liabilities = data.get("liabilities") or []
+    equity = data.get("equity") or []
+
+    def _sums(entries, natural):
+        tot = [0.0, 0.0, 0.0, 0.0, 0.0]
+        for e in entries or []:
+            vals = _row(e, natural)
+            for i, v in enumerate(vals):
+                tot[i] += v
+        return [_r2(v) for v in tot]
+
+    _open_np = _present("opening_net_profit")
+    _close_np = _present("closing_net_profit")
+    opening_np = _r2(_open_np or 0)
+    closing_np = _r2(_close_np or 0)
+    _ppl = data.get("profit_loss_period") or {}
+    _period_np = _present("period_net_profit")
+    if _period_np is None and _ppl.get("net_profit") is not None:
+        _period_np = float(_ppl.get("net_profit") or 0)
+    if _period_np is None:
+        _period_np = closing_np - opening_np if (_open_np is not None or _close_np is not None) else 0.0
+    period_np = _r2(_period_np)
+
+    _a_totals = _sums(assets, 1.0)
+    _l_totals = _sums(liabilities, -1.0)
+    _e_totals = _sums(equity, -1.0)
+    _a_open, _a_mov, _a_close = _a_totals[0], _a_totals[3], _a_totals[4]
+    _l_open, _l_mov, _l_close = _l_totals[0], _l_totals[3], _l_totals[4]
+    _e_open, _e_mov, _e_close = _e_totals[0], _e_totals[3], _e_totals[4]
+
+    opening_assets = _present("opening_total_assets")
+    closing_assets = _present("closing_total_assets")
+    opening_liab = _present("opening_total_liabilities")
+    closing_liab = _present("closing_total_liabilities")
+    opening_equity_tool = _present("opening_total_equity")
+    closing_equity_tool = _present("closing_total_equity")
+    total_assets_opening = _r2(opening_assets) if opening_assets is not None else _a_open
+    total_assets_closing = _r2(closing_assets) if closing_assets is not None else _a_close
+    total_liab_opening = _r2(opening_liab) if opening_liab is not None else _l_open
+    total_liab_closing = _r2(closing_liab) if closing_liab is not None else _l_close
+    total_equity_opening = (_r2(opening_equity_tool) if opening_equity_tool is not None
+                            else _r2(_e_open + opening_np))
+    total_equity_closing = (_r2(closing_equity_tool) if closing_equity_tool is not None
+                            else _r2(_e_close + closing_np))
+
+    _closing_mismatch = _present("mismatch", "closing_mismatch")
+    closing_mismatch = (_r2(_closing_mismatch) if _closing_mismatch is not None
+                         else _r2(total_assets_closing - total_liab_closing - total_equity_closing))
+    _opening_mismatch = _present("opening_mismatch")
+    opening_mismatch = (_r2(_opening_mismatch) if _opening_mismatch is not None
+                         else _r2(total_assets_opening - total_liab_opening - total_equity_opening))
+    _close_status, _close_balanced = _bs_balance_status(data.get("balanced"), closing_mismatch)
+    _open_status, _open_balanced = _bs_balance_status(data.get("opening_balanced"), opening_mismatch)
+
+    def _by_category(entries, classifier, order):
+        grouped = {t: [] for t in order}
+        for e in entries or []:
+            grouped.setdefault(classifier(e.get("group") or ""), []).append(e)
+        return [(t, grouped[t]) for t in order if grouped.get(t)]
+
+    def _section(title, entries, natural, lines):
+        """One presentation-category periodic table ending in a Subtotal row."""
+        if not entries:
+            return [0.0, 0.0, 0.0, 0.0, 0.0]
+        lines += [f"### {title}", "", _report_marker(meta),
+                  "| Particulars | Opening Balance | Period Debit | Period Credit | Period Movement | Closing Balance |",
+                  "| --- | ---: | ---: | ---: | ---: | ---: |"]
+        tot = [0.0, 0.0, 0.0, 0.0, 0.0]
+        has_gross = any(not e.get("_no_gross") for e in entries)
+        for e in entries:
+            opening, p_dr, p_cr, movement, closing = _row(e, natural)
+            for i, v in enumerate((opening, p_dr, p_cr, movement, closing)):
+                tot[i] += v
+            p_dr_s = "—" if e.get("_no_gross") else f"{p_dr:,.2f}"
+            p_cr_s = "—" if e.get("_no_gross") else f"{p_cr:,.2f}"
+            lines.append(
+                "| – {g} | {o:,.2f} | {pdr} | {pcr} | {mv:,.2f} | {c:,.2f} |".format(
+                    g=_md_text_cell(e.get("group") or ""), o=opening,
+                    pdr=p_dr_s, pcr=p_cr_s, mv=movement, c=closing))
+        sub_dr = f"{tot[1]:,.2f}" if has_gross else "—"
+        sub_cr = f"{tot[2]:,.2f}" if has_gross else "—"
+        lines.append(
+            "| **Subtotal — {t}** | **{o:,.2f}** | **{pdr}** | **{pcr}** | **{mv:,.2f}** | **{c:,.2f}** |".format(
+                t=_md_text_cell(title), o=tot[0], pdr=sub_dr, pcr=sub_cr, mv=tot[3], c=tot[4]))
+        lines.append("")
+        return [_r2(v) for v in tot]
+
+    lines = _report_header_lines(meta)
+    lines += [f"**Report Title:** Balance Sheet – Periodic", ""]
+    lines += [
+        f"**Opening Total Assets:** Rs. {total_assets_opening:,.2f} | "
+        f"**Closing Total Assets:** Rs. {total_assets_closing:,.2f}",
+        f"**Opening Total Liabilities:** Rs. {total_liab_opening:,.2f} | "
+        f"**Closing Total Liabilities:** Rs. {total_liab_closing:,.2f}",
+        f"**Opening Total Equity:** Rs. {total_equity_opening:,.2f} | "
+        f"**Closing Total Equity:** Rs. {total_equity_closing:,.2f}",
+        f"**Balance Sheet Difference:** {closing_mismatch:,.2f}",
+        f"**Balance Sheet Status:** {_close_status}" + (" ✓" if _close_balanced else " ⚠"),
+    ]
+    if data.get("balanced") is True:
+        lines.append("**Balance Sheet tally ✓** — Closing Assets = Liabilities + Equity (+ profit)")
+    elif data.get("balanced") is False:
+        lines.append(f"**Balance Sheet mismatch ⚠** — Difference (Assets − Liabilities − Equity): {closing_mismatch:,.2f}")
+    lines.append("")
+
+    lines += ["## LIABILITIES", ""]
+    for _title, _entries in _by_category(
+            liabilities, _bs_liability_category,
+            ["Non-current Liabilities", "Current Liabilities", "Loans",
+             "Sundry Creditors", "Provisions", "Other Liabilities"]):
+        _section(_title, _entries, -1.0, lines)
+    lines.append(
+        f"**Total Liabilities:** Opening Balance Rs. {_l_open:,.2f} | "
+        f"Period Movement Rs. {_l_mov:,.2f} | Closing Balance Rs. {_l_close:,.2f}")
+    lines.append("")
+    for _title, _entries in _by_category(
+            equity, _bs_equity_category,
+            ["Capital", "Reserves & Surplus", "Other Equity"]):
+        _section(_title, _entries, -1.0, lines)
+    lines.append(
+        f"**Total Equity (before profit):** Opening Balance Rs. {_e_open:,.2f} | "
+        f"Period Movement Rs. {_e_mov:,.2f} | Closing Balance Rs. {_e_close:,.2f}")
+    lines.append("")
+    _profit_entry = {
+        "group": "Net Profit/(Loss) (from P&L, cumulative)",
+        "opening_balance": opening_np, "period_movement": period_np,
+        "closing_balance": closing_np, "_no_gross": True,
+    }
+    _section("Current-year Profit/(Loss)", [_profit_entry], 1.0, lines)
+    lines += [
+        f"**Total Equity:** Opening Balance Rs. {total_equity_opening:,.2f} | "
+        f"Period Movement Rs. {_r2(total_equity_closing - total_equity_opening):,.2f} | "
+        f"Closing Balance Rs. {total_equity_closing:,.2f}",
+        "",
+        f"**Total Liabilities & Equity:** Opening Balance Rs. "
+        f"{_r2(total_liab_opening + total_equity_opening):,.2f} | Period Movement Rs. "
+        f"{_r2((total_liab_closing + total_equity_closing) - (total_liab_opening + total_equity_opening)):,.2f} | "
+        f"Closing Balance Rs. {_r2(total_liab_closing + total_equity_closing):,.2f}",
+    ]
+    if data.get("balanced") is True:
+        lines.append("**Balance Sheet tally ✓** — Closing Assets = Liabilities + Equity (+ profit)")
+    elif data.get("balanced") is False:
+        lines.append(f"**Balance Sheet mismatch ⚠** — Difference: {closing_mismatch:,.2f}")
+    lines += ["", "## ASSETS", ""]
+    for _title, _entries in _by_category(
+            assets, _bs_asset_category,
+            ["Non-current Assets", "Cash and Bank", "Inventory", "Sundry Debtors",
+             "Current Assets", "Other Assets"]):
+        _section(_title, _entries, 1.0, lines)
+    lines.append(
+        f"**Total Assets:** Opening Balance Rs. {_a_open:,.2f} | "
+        f"Period Movement Rs. {_a_mov:,.2f} | Closing Balance Rs. {_a_close:,.2f}")
+    lines.append("")
+
+    # ---- Final summary (closing position) + validation ----
+    lines += ["## Balance Sheet Summary", "",
+              "Amounts are shown in Rs. (NPR) with two decimal places and comma "
+              "separators; negative balances are shown with a minus sign.", ""]
+    lines += [
+        f"**Total Assets:** Rs. {total_assets_closing:,.2f}",
+        f"**Total Liabilities:** Rs. {total_liab_closing:,.2f}",
+        f"**Total Equity:** Rs. {total_equity_closing:,.2f}",
+        f"**Total Liabilities & Equity:** Rs. {_r2(total_liab_closing + total_equity_closing):,.2f}",
+        f"**Difference (Assets - Liabilities):** "
+        f"Rs. {_r2(total_assets_closing - total_liab_closing):,.2f}",
+        f"**Difference (Assets - Liabilities & Equity):** Rs. {closing_mismatch:,.2f}",
+        f"**Balance Sheet Difference:** {closing_mismatch:,.2f}",
+        f"**Balance Sheet Status:** {_close_status}" + (" ✓" if _close_balanced else " ⚠"),
+        f"**Opening Balance Sheet Status:** {_open_status}"
+        + (" ✓" if _open_balanced else " ⚠")
+        + f" — Opening Difference (Assets − Liabilities − Equity): {opening_mismatch:,.2f}",
+        "",
+    ]
+
+    _flags: list[str] = []
+    for _section_label, _entries, _natural in (
+            ("Assets", assets, 1.0), ("Liabilities", liabilities, -1.0),
+            ("Equity", equity, -1.0)):
+        for _e in _entries or []:
+            _o, _pd, _pc, _mv, _c = _row(_e, _natural)
+            _diff = _r2(_o + _mv - _c)
+            if abs(_diff) > 0.02:
+                _flags.append(
+                    f"⚠ Opening + Period Movement does not equal Closing for "
+                    f"{_md_text_cell(_e.get('group') or '')} ({_section_label}): "
+                    f"opening {_o:,.2f} + movement {_mv:,.2f} != closing {_c:,.2f} "
+                    f"(difference {_diff:,.2f}); verify the period figures.")
+    _totals_ok = True
+    for _label, _rowsum, _tool_total in (
+            ("closing asset", _a_close, closing_assets),
+            ("closing liability", _l_close, closing_liab),
+            ("closing equity (before profit)", _e_close,
+             (closing_equity_tool - closing_np) if closing_equity_tool is not None else None),
+            ("opening asset", _a_open, opening_assets),
+            ("opening liability", _l_open, opening_liab),
+            ("opening equity (before profit)", _e_open,
+             (opening_equity_tool - opening_np) if opening_equity_tool is not None else None)):
+        if _tool_total is not None and abs(_rowsum - _tool_total) > 0.02:
+            _totals_ok = False
+            _flags.append(
+                f"⚠ Listed {_label} group balances sum to Rs. {_rowsum:,.2f} but the "
+                f"reported total is Rs. {_tool_total:,.2f}; verify the groups above.")
+    _flags += _bs_validation_flags({
+        "Assets": [(e.get("group"), _bs_entry_value(e, "closing_balance", "closing", "balance"))
+                   for e in assets or []],
+        "Liabilities": [(e.get("group"), _bs_entry_value(e, "closing_balance", "closing", "balance"))
+                        for e in liabilities or []],
+        "Equity": [(e.get("group"), _bs_entry_value(e, "closing_balance", "closing", "balance"))
+                   for e in equity or []],
+    })
+    lines += ["### Validation", ""]
+    if _totals_ok:
+        lines.append("✓ Opening and Closing group balances agree with the reported "
+                     "totals above, and every group's Opening + Period Movement "
+                     "equals its Closing Balance.")
+    for _flag in _flags:
+        lines.append(f"- {_flag}")
+    lines.append("_A tallied Balance Sheet does not by itself prove every group "
+                 "is classified correctly; classification flags follow._")
+
+    _assumed = []
+    for _bucket, _entries in (("asset", assets), ("liability", liabilities),
+                              ("equity", equity)):
+        for _e in _entries or []:
+            if _e.get("assumed"):
+                _assumed.append(
+                    f"{_md_text_cell(_e.get('group') or '')} "
+                    f"({_bucket} by sign, "
+                    f"{_bs_entry_value(_e, 'closing_balance', 'closing', 'balance'):,.2f})")
+    if _assumed:
+        lines += ["",
+                  "⚠ **Unmapped group(s)** — included in the totals above by "
+                  "balance-sign assumption, not by a verified mapping: "
+                  + "; ".join(_assumed)
+                  + ". Please confirm the account-group mapping for these groups."]
+
+    # ---- Period Profit & Loss (actual in-period figures from the tool) ----
+    lines += ["", "## Profit & Loss (period)", ""]
+    lines += [
+        f"**Period Income:** Rs. {_bs_entry_value(_ppl, 'total_income'):,.2f} | "
+        f"**Period Expenses:** Rs. {_bs_entry_value(_ppl, 'total_expenses'):,.2f}",
+        f"**Period Net Profit/(Loss):** Rs. {period_np:,.2f}",
+        f"**Net Profit/(Loss) (cumulative to closing):** Rs. {closing_np:,.2f}",
+    ]
+
+    for w in data.get("warnings") or []:
+        lines += ["", f"_{_md_text_cell(w)}_"]
+    _undated = _undated_note_lines(tools)
+    if _undated:
+        lines += [
+            "",
+            "⚠ **Undated entries excluded:** the dated Periodic Balance Sheet "
+            "above excludes undated entries, so opening, movement and closing "
+            "balances reflect dated records only. Undated rows are listed "
+            "below and were not assigned dates.",
+        ]
+        lines += _undated
+    return "\n".join(lines)
+
+
+def _balance_sheet_charts(data: dict) -> list[dict]:
+    """Normal Balance Sheet charts from the same figures as the report."""
+    charts: list[dict] = []
+    try:
+        bs = (data or {}).get("balance_sheet") or {}
+        total_assets = float(bs.get("total_assets") or 0)
+        total_liab = float(bs.get("total_liabilities") or 0)
+        total_equity = float(bs.get("total_equity") or 0)
+        if total_assets or total_liab or total_equity:
+            charts.append({
+                "type": "bar",
+                "title": "Assets vs Liabilities vs Equity",
+                "labels": ["Assets", "Liabilities", "Equity"],
+                "series": [{"name": "Rs.", "data": [total_assets, total_liab, total_equity]}],
+            })
+        for entries, classifier, title in (
+                (bs.get("assets"), _bs_asset_category, "Asset Composition by Category"),
+                (bs.get("liabilities"), _bs_liability_category,
+                 "Liability Composition by Category")):
+            cat_totals: dict[str, float] = {}
+            for e in entries or []:
+                c = classifier(e.get("group") or "")
+                cat_totals[c] = cat_totals.get(c, 0.0) + float(e.get("balance") or 0)
+            cat_items = [(k, v) for k, v in cat_totals.items() if v > 0]
+            if cat_items:
+                charts.append({
+                    "type": "bar",
+                    "title": title,
+                    "labels": [k for k, _v in cat_items],
+                    "series": [{"name": "Rs.", "data": [v for _k, v in cat_items]}],
+                })
+    except Exception:
+        return charts
+    return charts
+
+
+def _periodic_balance_sheet_charts(data: dict) -> list[dict]:
+    """Periodic Balance Sheet charts from the same figures as the report."""
+    charts: list[dict] = []
+    try:
+        if not isinstance(data, dict):
+            return charts
+
+        def _sum(entries, *keys):
+            return _r2(sum(_bs_entry_value(e, *keys) for e in entries or []))
+
+        def _total(key, entries, *keys):
+            return _r2(data.get(key)) if data.get(key) is not None else _sum(entries, *keys)
+
+        assets = data.get("assets") or []
+        liabilities = data.get("liabilities") or []
+        equity = data.get("equity") or []
+        opening_np = _bs_entry_value(data, "opening_net_profit")
+        closing_np = _bs_entry_value(data, "closing_net_profit")
+        o_assets = _total("opening_total_assets", assets, "opening_balance", "opening")
+        c_assets = _total("closing_total_assets", assets, "closing_balance", "closing", "balance")
+        o_liab = _total("opening_total_liabilities", liabilities, "opening_balance", "opening")
+        c_liab = _total("closing_total_liabilities", liabilities, "closing_balance", "closing", "balance")
+        o_equity = _total("opening_total_equity", equity, "opening_balance", "opening")
+        if data.get("opening_total_equity") is None:
+            o_equity = _r2(o_equity + opening_np)
+        c_equity = _total("closing_total_equity", equity, "closing_balance", "closing", "balance")
+        if data.get("closing_total_equity") is None:
+            c_equity = _r2(c_equity + closing_np)
+        opening_series = [o_assets, o_liab, o_equity]
+        closing_series = [c_assets, c_liab, c_equity]
+        if any(opening_series) or any(closing_series):
+            charts.append({
+                "type": "bar",
+                "title": "Opening vs Closing — Assets vs Liabilities",
+                "labels": ["Assets", "Liabilities", "Equity"],
+                "series": [
+                    {"name": "Opening Balance", "data": opening_series},
+                    {"name": "Closing Balance", "data": closing_series},
+                ],
+            })
+            charts.append({
+                "type": "bar",
+                "title": "Period Movement Comparison — Assets vs Liabilities",
+                "labels": ["Assets", "Liabilities", "Equity"],
+                "series": [{"name": "Period Movement",
+                            "data": [_r2(c - o) for o, c in zip(opening_series, closing_series)]}],
+            })
+        for entries, classifier, title in (
+                (assets, _bs_asset_category, "Asset Composition by Category"),
+                (liabilities, _bs_liability_category,
+                 "Liability Composition by Category")):
+            cat_totals: dict[str, float] = {}
+            for e in entries or []:
+                c = classifier(e.get("group") or "")
+                cat_totals[c] = cat_totals.get(c, 0.0) + _bs_entry_value(
+                    e, "closing_balance", "closing", "balance")
+            cat_items = [(k, v) for k, v in cat_totals.items() if v > 0]
+            if cat_items:
+                charts.append({
+                    "type": "bar",
+                    "title": title + " (Closing)",
+                    "labels": [k for k, _v in cat_items],
+                    "series": [{"name": "Rs.", "data": [v for _k, v in cat_items]}],
+                })
+    except Exception:
+        return charts
+    return charts
 
 
 def _render_outstanding_all(data: dict, grp: Optional[str] = None, config=None) -> str:
@@ -9425,6 +10914,99 @@ async def _run_chat_completion_llm(config: CompanyConfig, messages: list[dict], 
                     "messages": full_messages, "charts": [], "kpis": [],
                 }
 
+        # ---- combined sales + purchases + profit dashboard: deterministic ----
+        _low_all = _latest.lower()
+        if ("sales" in _low_all and "purchas" in _low_all and "profit" in _low_all):
+            try:
+                _as_of_c = _as_of_from_message(_latest, tools)
+                _cres = tools.balance_sheet_pnl(_as_of_c, group_mapping=config.group_mapping)
+                if _cres is not None and getattr(_cres, "success", False):
+                    _cdata = _cres.to_dict().get("data") or {}
+                    _pl = _cdata.get("profit_loss") or {}
+                    _income = float(_pl.get("total_income") or 0)
+                    _purchases = float(_pl.get("total_direct_expenses") or 0)
+                    _net = float(_pl.get("net_profit") or 0)
+                    _clines = [
+                        "# Sales, Purchases & Profit — Combined Dashboard", "",
+                        f"**As of:** {_as_of_c}", "",
+                        "| Metric | Amount (Rs.) |", "| --- | ---: |",
+                        f"| Sales Revenue | {_income:,.2f} |",
+                        f"| Purchase Expenses (direct) | {_purchases:,.2f} |",
+                        f"| Gross Profit | {float(_pl.get('gross_profit') or 0):,.2f} |",
+                        f"| Operating Expenses | {float(_pl.get('total_indirect_expenses') or 0):,.2f} |",
+                        f"| **Net Profit/(Loss)** | **{_net:,.2f}** |",
+                        "",
+                    ]
+                    if chart_allowed(full_messages) and not table_only(full_messages) \
+                            and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(_as_of_c or "")):
+                        _mres = tools.run_sql(
+                            "SELECT substr(VDate_iso,1,7) AS m, GrpDesc AS g, "
+                            "COALESCE(SUM(LocalDrAmt),0) AS dr, COALESCE(SUM(LocalCrAmt),0) AS cr "
+                            f"FROM data WHERE VDate_iso <= '{_as_of_c}' GROUP BY m,g ORDER BY m")
+                        _mrows = (_mres.data or []) if getattr(_mres, "success", False) else []
+                        _monthly: dict[str, list[float]] = {}
+                        for _mr in _mrows:
+                            _kind = accounting.classify_group_kind(_mr.get("g"))
+                            _slot = _monthly.setdefault(str(_mr.get("m") or ""), [0.0, 0.0, 0.0])
+                            if _kind == "income":
+                                _slot[0] += float(_mr.get("cr") or 0) - float(_mr.get("dr") or 0)
+                            elif _kind == "expense":
+                                _amt = float(_mr.get("dr") or 0) - float(_mr.get("cr") or 0)
+                                _slot[1] += _amt
+                                _slot[2] -= _amt
+                        _mkeys = sorted(k for k in _monthly if k)[-12:]
+                        if _mkeys:
+                            _clines += ["### Monthly Sales vs Purchases vs Profit", "",
+                                        "| Month | Sales | Purchases (direct exp.) | Net Profit/(Loss) |",
+                                        "| --- | ---: | ---: | ---: |"]
+                            for _mk in _mkeys:
+                                _sv, _pv, _nv = _monthly[_mk]
+                                _clines.append(
+                                    f"| {_md_text_cell(_mk)} | {_sv:,.2f} | {_pv:,.2f} | {_r2(_monthly[_mk][0] - _monthly[_mk][1]):,.2f} |")
+                    _ckpis = [
+                        {"label": "Sales Revenue", "value": _r2(_income)},
+                        {"label": "Purchase Expenses", "value": _r2(_purchases)},
+                        {"label": "Net Profit/(Loss)", "value": _r2(_net)},
+                    ]
+                    return {
+                        "answer": "\n".join(_clines) if not chart_only(full_messages) \
+                            or table_only(full_messages) else "**Sales, Purchases & Profit — Combined Dashboard**",
+                        "messages": full_messages, "charts": [], "kpis": _ckpis,
+                    }
+            except Exception:
+                pass  # fall through to the normal routes below
+
+        # ---- bank reconciliation: honest book-side statement (no statement feed in API) ----
+        if re.search(r"bank reconciliation|bank statement|matched bank|unmatched bank|adjusted bank", _low_all):
+            try:
+                _as_of_b = _as_of_from_message(_latest, tools)
+                _tb_b = tools.trial_balance(_as_of_b).data or {}
+                _bank_rows = [
+                    r for r in (_tb_b.get("rows") or [])
+                    if str(r.get("name") or "").upper() != "TOTAL"
+                    and (accounting.classify_group_kind(r.get("grpdesc")) == "asset"
+                         and ("bank" in str(r.get("grpdesc") or "").lower()
+                              or "bank" in str(r.get("catagory") or "").lower()
+                              or "bank" in str(r.get("name") or "").lower()))]
+                _blines = ["# Bank Reconciliation", "",
+                           f"**As of:** {_as_of_b}", "",
+                           "| Bank Account | Book Closing Dr | Book Closing Cr |",
+                           "| --- | ---: | ---: |"]
+                for _r in sorted(_bank_rows, key=lambda x: str(x.get("name") or "").lower()):
+                    _blines.append(
+                        f"| {_md_text_cell(_r.get('name') or '')} | {float(_r.get('dr_balance') or 0):,.2f} | {float(_r.get('cr_balance') or 0):,.2f} |")
+                _blines += [
+                    "",
+                    "⚠ **Bank statement data is not available in the API dataset**, so matched / unmatched "
+                    "statement transactions and adjusted bank/book balances cannot be determined from the "
+                    "books alone. Book closing balances above are from the Trial Balance as of the date above; "
+                    "provide a bank statement feed to complete the reconciliation.",
+                    "",
+                ]
+                return {"answer": "\n".join(_blines), "messages": full_messages, "charts": [], "kpis": []}
+            except Exception:
+                pass  # fall through to the normal routes below
+
         # ---- trial balance / balance sheet / outstanding: deterministic ----
         if _is_trial_balance_intent(_latest):
             _from_d, _to_d = _extract_date_range(_latest)
@@ -9441,6 +11023,24 @@ async def _run_chat_completion_llm(config: CompanyConfig, messages: list[dict], 
                 # A standalone TB ask keeps the full-book trial balance.
                 mentioned_ledgers = _ledgers_from_recent_context(tools, full_messages)
             _ledger = mentioned_ledgers[0] if mentioned_ledgers else None
+            if _is_two_year_compare_intent(_latest, "trial balance") and _group_by == "ledger":
+                _fy_ends = _bs_fy_end_dates(tools, 2)
+                if len(_fy_ends) >= 2:
+                    _tb_pays = []
+                    try:
+                        for _fy_year, _fy_end in reversed(_fy_ends):
+                            _one = tools.trial_balance(_fy_end, _group_by, ledger=_ledger)
+                            if _one is not None and getattr(_one, "success", False):
+                                _tb_pays.append((_fy_year, _one.to_dict().get("data") or {}))
+                    except Exception:
+                        _tb_pays = []
+                    if len(_tb_pays) == 2:
+                        return {
+                            "answer": _render_tb_compare(_tb_pays, config),
+                            "messages": full_messages, "charts": [], "kpis": [],
+                        }
+                # FY ends unavailable in source data: fall through to the
+                # normal single-date Trial Balance below.
             try:
                 tb_result = tools.trial_balance(_as_of, _group_by, ledger=_ledger,
                                                  from_date=_from_d)
@@ -9509,41 +11109,77 @@ async def _run_chat_completion_llm(config: CompanyConfig, messages: list[dict], 
                         "messages": full_messages, "charts": [], "kpis": [],
                     }
                 # Tool unavailable/raised: fall through to the full statement.
+            if _is_two_year_compare_intent(_latest, "balance sheet") \
+                    and not _is_periodic_balance_sheet_intent(_latest) \
+                    and not (chart_only(full_messages) and not table_only(full_messages)):
+                _fy_ends_bs = _bs_fy_end_dates(tools, 2)
+                if len(_fy_ends_bs) >= 2:
+                    _bs_pays = []
+                    try:
+                        for _fy_year_bs, _fy_end_bs in reversed(_fy_ends_bs):
+                            _one_bs = tools.balance_sheet_pnl(
+                                _fy_end_bs, group_mapping=config.group_mapping)
+                            if _one_bs is not None and getattr(_one_bs, "success", False):
+                                _bs_pays.append((_fy_year_bs, _one_bs.to_dict().get("data") or {}))
+                    except Exception:
+                        _bs_pays = []
+                    if len(_bs_pays) == 2:
+                        return {
+                            "answer": _render_bs_compare(_bs_pays, tools, config),
+                            "messages": full_messages, "charts": [], "kpis": [],
+                        }
+                # FY ends unavailable in source data: fall through to Normal.
+            if _is_periodic_balance_sheet_intent(_latest):
+                _p_from, _p_to = _extract_date_range(_latest)
+                if not (_p_from and _p_to):
+                    _cf, _ct = _context_date_range(full_messages)
+                    if _cf and _ct:
+                        _p_from, _p_to = _cf, _ct
+                if not _p_to:
+                    _p_to = _as_of_from_message(_latest, tools)
+                if _p_to and not _p_from:
+                    # No period start stated: begin at the earliest dated
+                    # entry, so opening balances are the pre-period position.
+                    try:
+                        _min_res = tools.run_sql(
+                            "SELECT MIN(VDate_iso) AS min_d FROM data "
+                            "WHERE VDate_iso IS NOT NULL")
+                        _min_rows = _min_res.data if getattr(_min_res, "success", False) else []
+                        _p_from = str((_min_rows or [{}])[0].get("min_d") or "")[:10] or _p_to
+                    except Exception:
+                        _p_from = _p_to
+                _p_data = None
+                if _p_from and _p_to:
+                    try:
+                        _p_data = _build_periodic_balance_sheet_data(
+                            tools, _p_from, _p_to, config.group_mapping)
+                    except Exception:
+                        _p_data = None
+                if _p_data is not None:
+                    _p_charts = ([] if table_only(full_messages)
+                                 else _periodic_balance_sheet_charts(_p_data))
+                    _p_answer = _render_periodic_balance_sheet(_p_data, tools, config)
+                    if chart_only(full_messages) and not table_only(full_messages):
+                        _p_answer = "**Balance Sheet – Periodic**"
+                    return {
+                        "answer": _p_answer,
+                        "messages": full_messages, "charts": _p_charts, "kpis": [],
+                    }
+                # Period could not be built from the data: fall through to
+                # the Normal statement below rather than inventing figures.
             try:
                 bs_result = tools.balance_sheet_pnl(_as_of, group_mapping=config.group_mapping)
             except Exception:
                 bs_result = None
             if bs_result is not None and getattr(bs_result, "success", False):
                 _bs_data = bs_result.to_dict().get("data") or {}
-                _bs_charts = []
-                try:
-                    _bsb = _bs_data.get("balance_sheet") or {}
-                    _ta = float(_bsb.get("total_assets") or 0)
-                    _tl = float(_bsb.get("total_liabilities") or 0)
-                    _te = float(_bsb.get("total_equity") or 0)
-                    if _ta or _tl or _te:
-                        _bs_charts.append({
-                            "type": "bar",
-                            "title": "Assets vs Liabilities vs Equity",
-                            "labels": ["Assets", "Liabilities", "Equity"],
-                            "series": [{"name": "Rs.", "data": [_ta, _tl, _te]}],
-                        })
-                    _cat_totals: dict = {}
-                    for _e in _bsb.get("assets") or []:
-                        _c = _bs_asset_category(_e.get("group") or "")
-                        _cat_totals[_c] = _cat_totals.get(_c, 0.0) + float(_e.get("balance") or 0)
-                    _cat_items = [(k, v) for k, v in _cat_totals.items() if v > 0]
-                    if _cat_items:
-                        _bs_charts.append({
-                            "type": "bar",
-                            "title": "Asset Composition by Category",
-                            "labels": [k for k, _v in _cat_items],
-                            "series": [{"name": "Rs.", "data": [v for _k, v in _cat_items]}],
-                        })
-                except Exception:
-                    _bs_charts = []
+                _bs_charts = ([] if table_only(full_messages)
+                              else _balance_sheet_charts(_bs_data))
+                _bs_answer = _render_balance_sheet(_bs_data, tools, config)
+                if chart_only(full_messages) and not table_only(full_messages):
+                    _bs_answer = "**Balance Sheet – Normal**"
                 return {
-                    "answer": _render_balance_sheet(_bs_data, tools, config),
+                    "answer": _bs_answer,
                     "messages": full_messages, "charts": _bs_charts, "kpis": [],
                 }
             return {

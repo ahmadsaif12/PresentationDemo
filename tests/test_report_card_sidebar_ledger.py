@@ -92,12 +92,11 @@ def _tb_markdown(single=True, n_rows=1):
         "as_of_date": "2026-12-09", "print_datetime": "2026-12-11 05:18:59",
         "view": "Account-wise", "filters": "Undated entries excluded",
         "subtitle": subtitle,
-        "grouped_headers": [{"label": "Description", "span": 3}, {"label": "Opening", "span": 2},
-                            {"label": "Period", "span": 2}, {"label": "Closing", "span": 2}],
+        "grouped_headers": [],
         "notes": [],
     }
     rows = "\n".join(
-        f"| {i} | C{i} | Account {i} | 1,234,567.89 | 0.00 | 100,000.00 | 50,000.00 | 1,284,567.89 | 0.00 |"
+        f"| C{i} | Account {i} | 1,234,567.89 | 0.00 | 100,000.00 | 50,000.00 | 1,284,567.89 | 0.00 |"
         for i in range(1, n_rows + 1)
     )
     closing_line = (
@@ -120,10 +119,10 @@ _{subtitle}_
 {closing_line}
 
 {_meta_token(meta)}
-| S.N. | Account Code | Account Name | Opening Dr. | Opening Cr. | Period Dr. | Period Cr. | Closing Dr. | Closing Cr. |
-| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Code | Account Name | Opening Dr | Opening Cr | Period Dr | Period Cr | Closing Dr | Closing Cr |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 {rows}
-|  |  | **TOTAL** | 47,932.50 | 0.00 | 486,949.80 | 356,082.30 | 178,800.00 | 0.00 |
+|  | **TOTAL** | 47,932.50 | 0.00 | 486,949.80 | 356,082.30 | 178,800.00 | 0.00 |
 """
 
 
@@ -255,7 +254,7 @@ def test_balance_sheet_carries_report_meta_for_card_rendering():
         "warnings": [],
     }
     md = app._render_balance_sheet(data, _Tools(), None)
-    assert "# Balance Sheet — as of 2026-12-09" in md
+    assert "# Balance Sheet – Normal — as of 2026-12-09" in md
     # One marker per category table (Current Assets / Sundry Creditors /
     # Capital / Revenue for this sample) so every section renders in the
     # same card/table style with meta exports.

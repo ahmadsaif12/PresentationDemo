@@ -168,7 +168,8 @@ async def test_trial_balance_route_no_llm_with_undated_footnote(monkeypatch):
         assert "**Company:** Test" in ans
         assert "**Financial Year:** 2025" in ans
         assert "**Printed:**" in ans
-        assert "| S.N. | Account Code | Account Name | Opening Dr. | Opening Cr. | Period Dr. | Period Cr. | Closing Dr. | Closing Cr. |" in ans
+        assert "| Code | Account Name | Opening Dr | Opening Cr | Period Dr | Period Cr | Closing Dr | Closing Cr |" in ans
+        assert "| S.N. |" not in ans
         assert result["charts"] == []
     finally:
         ex.close()
