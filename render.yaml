@@ -1,0 +1,34 @@
+services:
+  - type: web
+    name: presentation-demo
+    runtime: python
+    branch: dev
+    region: singapore 
+    plan: free 
+    numInstances: 1
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: LOGIN_PASSWORD 
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: DATA_API_KEY 
+        sync: false
+      - key: SESSION_SECRET 
+        generateValue: true
+      - key: PYTHON_VERSION
+        value: "3.14.10"
+      - key: LOGIN_USERNAME
+        value: admin
+      - key: SESSION_COOKIE_SECURE 
+        value: "true"
+      - key: OPENAI_BASE_URL
+        value: https://api.openai.com/v1
+      - key: OPENAI_MODEL
+        value: gpt-4o-mini
+      - key: REFRESH_INTERVAL
+        value: "300"
+
+    
