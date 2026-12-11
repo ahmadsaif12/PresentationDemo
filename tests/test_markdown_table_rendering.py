@@ -24,6 +24,7 @@ function el(){ return { style:{}, value:'', textContent:'', innerHTML:'', classL
 const els = {};
 global.document = { addEventListener(){}, getElementById(id){ return els[id] ??= el(); }, querySelectorAll(){ return []; }, querySelector(){ return null; }, createElement(){ const o = el(); Object.defineProperty(o,'textContent',{ set(v){ this._t=v; this.innerHTML=String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }, get(){ return this._t; } }); return o; }, body: el() };
 global.window = global;
+global.addEventListener = function(){};
 eval(require('fs').readFileSync(process.argv[2], 'utf8'));
 const md = require('fs').readFileSync(process.argv[3], 'utf8');
 const html = renderMarkdown(md);

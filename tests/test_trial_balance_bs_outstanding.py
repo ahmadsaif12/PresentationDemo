@@ -212,6 +212,31 @@ async def test_trial_balance_chart_requires_explicit_request(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_balance_sheet_of_named_account_shows_only_that_account(monkeypatch):
+    cfg, tools, ex = _setup()
+    try:
+        monkeypatch.setattr(app, "data_tools", {cfg.id: tools})
+        _no_llm(monkeypatch)
+        result = await app.run_chat_completion(
+            cfg, [{"role": "user", "content": "make me a balance sheet of Alpha Traders"}], "s"
+        )
+        assert "error" not in result
+        ans = result["answer"]
+        assert ans.startswith("# Balance Sheet — Alpha Traders — as of 2025-07-20")
+        assert "Single account: Alpha Traders" in ans
+        assert "**Balance Sheet Classification:** Asset — Sundry Debtors (Group: SUNDRY DEBTORS)" in ans
+        assert "**Closing Balance:** Dr 80.00" in ans
+        # The whole company book is NOT listed for a named-account ask.
+        assert "BANK LOANS" not in ans
+        assert "| Exp One |" not in ans
+        # Company totals stay available as one-line context.
+        assert "Company-wide totals (for context)" in ans
+        assert result["charts"] == []
+    finally:
+        ex.close()
+
+
+@pytest.mark.asyncio
 async def test_balance_sheet_route_no_llm(monkeypatch):
     cfg, tools, ex = _setup()
     try:

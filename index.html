@@ -372,7 +372,7 @@
         .chat-history-item { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: var(--radius-sm); cursor: pointer; color: var(--text-secondary); border: 1px solid transparent; transition: all var(--transition); }
         .chat-history-item:hover { background: var(--bg-tertiary); color: var(--text-primary); }
         .chat-history-item.active { background: var(--bg-tertiary); color: var(--text-primary); border-color: var(--border); }
-        .chat-history-item .chat-history-title { display: block; font-size: 12px; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .chat-history-item .chat-history-title { display: block; font-size: 13px; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .chat-history-item .chat-history-icon { flex-shrink: 0; color: var(--text-muted); display: flex; }
         .chat-history-item .chat-history-main { flex: 1; min-width: 0; }
         .chat-history-item .chat-history-time { flex-shrink: 0; font-size: 10px; color: var(--text-muted); }
@@ -497,8 +497,7 @@
         /* Markdown rendering */
         .message .text h1, .message .text h2, .message .text h3 { font-weight: 600; margin: 12px 0 8px; color: var(--text-primary); }
         .message .text h1 { font-size: 18px; }
-        .message .text h2 { font-size: 16px; }
-        .message .text h3 { font-size: 14px; }
+        .message .text h2, .message .text h3 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-secondary); border-left: 3px solid var(--accent); padding-left: 8px; margin-top: 14px; }
         .message .text p { margin: 8px 0; }
         .message .text strong { font-weight: 600; }
         .message .text em { font-style: italic; }
@@ -513,7 +512,7 @@
         .message .text hr { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
 
         /* Tables */
-        .table-wrapper { overflow-x: auto; margin: 12px 0; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-card); }
+        .table-wrapper { overflow-x: auto; margin: 10px 0; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-card); }
         .table-wrapper table tr.group-header th { background: var(--bg-tertiary); text-align: center; font-weight: 700; border-bottom: 1px solid var(--border); }
         .message table { width: 100%; border-collapse: collapse; font-size: 12px; font-family: var(--font-sans); }
         .message .table-wrapper > table { min-width: 480px; }
@@ -532,7 +531,7 @@
         .message td.number { text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
         .message td.date { font-family: var(--font-mono); white-space: nowrap; }
         .message td.number, .message th.number { text-align: right; }
-        .table-search { padding: 8px 12px; background: var(--bg-tertiary); border-bottom: 1px solid var(--border); display: flex; gap: 8px; align-items: center; font-size: 12px; }
+        .table-search { padding: 6px 10px; background: transparent; border-bottom: 1px solid var(--border); display: flex; gap: 8px; align-items: center; font-size: 12px; }
         .table-search input { flex: 1; padding: 6px 10px; font-size: 12px; }
         .table-export-btn { display: inline-flex; align-items: center; gap: 4px; padding: 5px 10px; font-size: 11px; font-weight: 500; color: var(--text-secondary); background: var(--bg-card); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; white-space: nowrap; transition: all var(--transition); }
         .table-export-btn:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-light); }
@@ -587,6 +586,78 @@
         .chart .table-wrapper th:hover { background: var(--bg-tertiary); }
         .chart .table-wrapper tbody tr:nth-child(even) td { background: transparent; }
 
+        /* ============================================================
+           Report cards (meta reports: Trial Balance / Ledger / ...)
+           Compact Power BI-style card: header + collapsible metadata +
+           KPI strip + paginated accounting table. The card, not the
+           .table-wrapper, is the scroll boundary — the table scrolls
+           horizontally inside .report-table-scroll only when needed.
+           ============================================================ */
+        .message:has(.report-card) { max-width: 1240px; }
+        .message .table-wrapper.report-card, .message .table-wrapper.report-subtable { margin: 10px 0; border-radius: 10px; overflow: hidden; }
+        .message .table-wrapper.report-card { overflow: visible; }
+        .report-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; padding: 12px 14px 10px; background: var(--bg-tertiary); border-bottom: 1px solid var(--border); }
+        .report-head-main { flex: 1; min-width: 220px; }
+        .report-title { font-size: 15px; font-weight: 700; color: var(--text-primary); line-height: 1.35; word-break: break-word; }
+        .report-sub { font-size: 12px; color: var(--text-secondary); margin-top: 2px; word-break: break-word; }
+        .report-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+        .report-badge { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid var(--border); background: var(--bg-secondary); color: var(--text-secondary); white-space: nowrap; }
+        .report-badge.ok { background: var(--success-light); color: var(--success); border-color: var(--success); }
+        .report-badge.warn { background: var(--warning-light); color: var(--warning); border-color: var(--warning); }
+        .report-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+        .report-search-input { width: 140px; padding: 5px 9px; font-size: 12px; }
+        .report-meta { border-bottom: 1px solid var(--border); padding: 0 14px; background: var(--bg-card); }
+        .report-meta summary { cursor: pointer; font-size: 11px; font-weight: 500; color: var(--text-muted); padding: 6px 0; list-style: none; user-select: none; }
+        .report-meta summary::-webkit-details-marker { display: none; }
+        .report-meta summary::after { content: ' ▾'; font-size: 10px; }
+        .report-meta[open] summary::after { content: ' ▴'; }
+        .report-meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 6px 18px; padding: 2px 0 10px; }
+        .report-meta-item dt { font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); }
+        .report-meta-item dd { font-size: 12px; color: var(--text-primary); word-break: break-word; margin: 0; }
+        .report-meta-notes { font-size: 11.5px; color: var(--text-secondary); padding: 0 0 10px 16px; margin: 0; }
+        .report-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; padding: 10px 14px; background: var(--bg-card); }
+        .report-kpi { background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; min-width: 0; }
+        .report-kpi .rk-label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .report-kpi .rk-val { font-size: 15px; font-weight: 700; color: var(--text-primary); font-variant-numeric: tabular-nums; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .report-status { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 14px 10px; background: var(--bg-card); }
+        .report-notes { padding: 0 14px 10px; font-size: 12px; color: var(--text-secondary); background: var(--bg-card); }
+        .report-table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; background: var(--bg-card); }
+        .report-card .report-table-scroll > table, .report-subtable .report-table-scroll > table { width: 100%; }
+        .report-card.wide .report-table-scroll > table, .report-subtable.wide .report-table-scroll > table { min-width: 960px; }
+        .report-card th, .report-card td, .report-subtable th, .report-subtable td { padding: 6px 10px; }
+        .report-card tbody tr.row-total td, .report-subtable tbody tr.row-total td { font-weight: 700; background: var(--bg-tertiary); border-top: 2px solid var(--border-hover); }
+        .message tbody tr.row-total td { font-weight: 700; }
+        .message tr.group-hidden { display: none !important; }
+        .report-card tr.row-total td:first-child::after, .report-subtable tr.row-total td:first-child::after { content: ' ▾'; font-size: 10px; color: var(--text-muted); }
+        .report-card tr.row-total.group-collapsed td:first-child::after, .report-subtable tr.row-total.group-collapsed td:first-child::after { content: ' ▸'; }
+        .message tr.filter-hidden, .message tr.page-hidden { display: none !important; }
+        .report-pagination { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 7px 14px; border-top: 1px solid var(--border); background: var(--bg-secondary); font-size: 11.5px; color: var(--text-secondary); }
+        .report-page-info { font-variant-numeric: tabular-nums; white-space: nowrap; }
+        .report-page-btn:disabled { opacity: 0.45; cursor: default; }
+        @media (max-width: 768px) {
+            .report-head { flex-direction: column; }
+            .report-actions { width: 100%; }
+            .report-search-input { flex: 1; width: auto; min-width: 0; }
+            .report-kpis { grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); padding: 8px 10px; }
+            .report-meta, .report-status, .report-notes { padding-left: 10px; padding-right: 10px; }
+            .report-card th, .report-card td, .report-subtable th, .report-subtable td { padding: 5px 8px; font-size: 11.5px; }
+        }
+        @media (max-width: 480px) {
+            .report-kpi .rk-val { font-size: 13px; }
+            .report-title { font-size: 14px; }
+        }
+        /* Detailed Ledger filter bar (ledger-report cards only) + opening row */
+        .ledger-filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 9px 14px; border-bottom: 1px solid var(--border); background: var(--bg-secondary); font-size: 12px; }
+        .ledger-search { flex: 1 1 240px; min-width: 180px; padding: 6px 10px; font-size: 12px; }
+        .ledger-f-label { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-secondary); margin: 0; }
+        .ledger-filters select, .ledger-filters input[type="date"], .ledger-filters input[type="number"] { padding: 5px 7px; font-size: 12px; background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+        .ledger-filtered-info { font-size: 11.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+        .message tbody tr.row-opening td { background: var(--accent-light); font-style: italic; }
+        @media (max-width: 768px) {
+            .ledger-filters { padding: 8px 10px; }
+            .ledger-search { flex-basis: 100%; }
+        }
+
         /* Collapsible "How extracted" */
         .extraction { margin-top: 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
         .extraction summary { padding: 10px 14px; background: var(--bg-tertiary); cursor: pointer; font-size: 12px; font-weight: 500; color: var(--text-secondary); display: flex; align-items: center; gap: 8px; list-style: none; }
@@ -611,8 +682,10 @@
         @keyframes bounce { 0%, 80%, 100% { transform: scale(0); } 40% { transform: scale(1); } }
 
         /* Chat suggestions (additive) */
-        .chat-suggestions { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 20px; background: var(--bg-secondary); border-top: 1px solid var(--border); max-width: 1200px; margin: 0 auto; width: 100%; }
-        .chat-suggestions .chip { padding: 6px 12px; font-size: 12px; border-radius: 999px; background: var(--bg-primary); border: 1px solid var(--border); color: var(--text-primary); cursor: pointer; transition: all var(--transition); white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
+        .chat-suggestions { display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 6px; padding: 8px 20px; background: var(--bg-secondary); border-top: 1px solid var(--border); max-width: 1200px; margin: 0 auto; width: 100%; scrollbar-width: none; }
+        .chat-suggestions::-webkit-scrollbar { display: none; }
+        .chat-suggestions .chip { flex: 0 0 auto; padding: 5px 10px; font-size: 11.5px; border-radius: 999px; background: var(--bg-primary); border: 1px solid var(--border); color: var(--text-primary); cursor: pointer; transition: all var(--transition); white-space: nowrap; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+        .chat-suggestions .chip-more { border-style: dashed; color: var(--text-secondary); }
         .chat-suggestions .chip:hover { border-color: var(--accent); background: var(--accent-light); }
         .chat-suggestions .chip-label { font-size: 11px; color: var(--text-muted); align-self: center; margin-right: 4px; }
 
@@ -650,7 +723,7 @@
         .provider-badge { border: none; background: transparent; padding: 5px 6px; }
         .model-btn { font-weight: 500; }
         .chat-messages { padding: 12px 20px 28px; gap: 26px; }
-        .message { max-width: 880px; width: 100%; margin: 0 auto; gap: 14px; }
+        .message { max-width: 768px; width: 100%; margin: 0 auto; gap: 14px; }
         .message .avatar { width: 30px; height: 30px; font-size: 13px; font-weight: 600; box-shadow: none; }
         .message.assistant .avatar { background: transparent; border: none; color: var(--text-primary); font-size: 16px; }
         .message .content { padding: 2px 0; border-radius: 0; }
@@ -662,10 +735,10 @@
         .typing-indicator { padding: 8px 0; }
         .empty-state h3 { font-size: 24px; font-weight: 600; color: var(--text-primary); letter-spacing: -0.02em; }
         .empty-state p { font-size: 14px; }
-        .chat-suggestions { background: transparent; border-top: none; max-width: 880px; padding: 6px 20px 10px; }
+        .chat-suggestions { background: transparent; border-top: none; max-width: 768px; padding: 6px 20px 10px; }
         .chat-suggestions .chip { background: var(--bg-secondary); padding: 7px 14px; }
         .chat-input-area { background: transparent; border-top: none; padding: 8px 20px 14px; }
-        .chat-input-wrapper { max-width: 880px; background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 26px; padding: 8px 8px 8px 14px; box-shadow: 0 2px 12px rgba(0,0,0,0.06); transition: border-color var(--transition), box-shadow var(--transition); }
+        .chat-input-wrapper { max-width: 768px; background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 26px; padding: 8px 8px 8px 14px; box-shadow: 0 2px 12px rgba(0,0,0,0.06); transition: border-color var(--transition), box-shadow var(--transition); }
         .chat-input-wrapper:focus-within { border-color: var(--border-hover); box-shadow: 0 4px 20px rgba(0,0,0,0.10); }
         .chat-input-wrapper textarea { background: transparent; border: none; border-radius: 0; min-height: 40px; padding: 8px 4px; }
         .chat-input-wrapper textarea:focus { box-shadow: none; }
@@ -674,7 +747,7 @@
         #voiceBtn:hover { background: var(--bg-tertiary); color: var(--text-primary); }
         #sendBtn { background: var(--text-primary); color: var(--bg-primary); }
         #sendBtn:hover { opacity: 0.85; }
-        .input-hints { max-width: 880px; padding-left: 14px; }
+        .input-hints { max-width: 768px; padding-left: 14px; }
         @media (max-width: 768px) {
             .chat-messages { padding: 12px 14px 24px; }
             .message.user .content { max-width: 88%; }
@@ -689,14 +762,14 @@
         button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible {
             outline: 2px solid var(--accent); outline-offset: 2px;
         }
-        .chat-sidebar { background: var(--sidebar-bg); width: 272px; padding: 14px 12px; }
+        .chat-sidebar { background: var(--sidebar-bg); width: 260px; padding: 12px; }
         .chat-history::-webkit-scrollbar { width: 5px; }
         .chat-history::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
         .chat-history::-webkit-scrollbar-track { background: transparent; }
         .sidebar-avatar { border-radius: 10px; }
         .chat-header { padding: 8px 14px; gap: 8px; }
         .chat-header .btn { border-radius: 999px; }
-        .message .text { font-size: 15px; }
+        .message .text { font-size: 16px; }
         .empty-state svg { width: 72px; height: 72px; padding: 16px; border-radius: 50%; background: var(--bg-tertiary); color: var(--text-secondary); opacity: 1; box-sizing: border-box; }
         .chat-input-wrapper { border-radius: 28px; }
         .chat-input-wrapper textarea { font-size: 15px; }
@@ -840,7 +913,8 @@
         #sidebarAdminNav { background: transparent; color: var(--text-secondary); }
         #sidebarAdminNav:hover { background: var(--bg-secondary); color: var(--text-primary); }
         #sidebarAdminNav svg { color: inherit; }
-        .chat-history-search { background: transparent; border: none; padding: 8px 10px; border-radius: 8px; }
+        .chat-history-search { background: transparent; border: none; padding: 6px 10px; border-radius: 8px; height: 36px; }
+        .chat-history-search input { font-size: 13px; }
         .chat-history-search:hover, .chat-history-search:focus-within { background: var(--bg-secondary); }
         .chat-history-search svg { width: 16px; height: 16px; flex-shrink: 0; }
         .chat-history-group-label { font-size: 12px; text-transform: none; letter-spacing: 0; font-weight: 500; padding: 14px 10px 6px; }
@@ -857,6 +931,34 @@
         .chat-history-item, .chat-history-group-label, .chat-history-empty { flex-shrink: 0; }
         .upgrade-pill { background: transparent; border: 1px solid var(--border); color: var(--text-secondary); }
         .upgrade-pill:hover { background: transparent; border-color: var(--border-hover); color: var(--text-primary); }
+
+        /* ============================================================
+           Scrollable sidebar (ChatGPT-style): full height, only the
+           chat-history region scrolls; company/New Chat/nav/search
+           stay fixed at top, user profile fixed at bottom. No
+           resize/collapse controls. Mobile: slide-in drawer below.
+           ============================================================ */
+        .screen-chat { --sidebar-w: 260px; }
+        .chat-sidebar { width: var(--sidebar-w); height: 100dvh; min-height: 0; overflow: hidden; transition: transform 200ms ease; background: var(--sidebar-bg); padding: 12px; }
+        .chat-history { flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+        .sidebar-overlay { display: none; }
+        @media (max-width: 768px) {
+            .screen-chat .chat-sidebar {
+                position: fixed; top: 0; left: 0; bottom: 0; height: 100dvh; z-index: 960;
+                width: min(var(--sidebar-w), 85vw); max-width: 85vw;
+                transform: translateX(-105%); box-shadow: var(--shadow);
+            }
+            .screen-chat.sidebar-drawer-open .chat-sidebar { transform: translateX(0); }
+            .screen-chat.sidebar-drawer-open .sidebar-overlay {
+                display: block; position: fixed; inset: 0; z-index: 950; background: rgba(0, 0, 0, 0.55);
+            }
+            .screen-chat:not(.sidebar-drawer-open) .sidebar-reopen {
+                display: flex; position: fixed; top: 10px; left: 12px; z-index: 940;
+                width: 36px; height: 36px; border-radius: 50%; align-items: center; justify-content: center;
+                background: var(--bg-secondary); border: 1px solid var(--border); color: var(--text-secondary);
+                cursor: pointer; box-shadow: var(--shadow-sm);
+            }
+        }
 
         /* ============================================================
            Modals
@@ -1321,27 +1423,20 @@
                     <span id="chatCompanyName">Company</span>
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
                 </button>
-                <button type="button" class="btn btn-ghost btn-sm sidebar-toggle" onclick="toggleSidebar()" title="Hide sidebar" aria-label="Hide sidebar">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
-                </button>
             </div>
             <div class="chat-sidebar-top">
-                <button type="button" class="btn btn-primary btn-sm chat-new-btn" onclick="newChat()">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg> New Chat
+                <button type="button" class="btn btn-primary btn-sm chat-new-btn" onclick="newChat()" title="New Chat" aria-label="New Chat">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg><span class="sidebar-label">New Chat</span>
                 </button>
             </div>
             <nav class="sidebar-nav" id="sidebarNav" aria-label="Dashboard">
-                <button type="button" class="sidebar-nav-item" data-nav="dashboard" onclick="openDashboard()">
+                <button type="button" class="sidebar-nav-item" data-nav="dashboard" onclick="openDashboard()" title="Dashboard" aria-label="Dashboard">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
-                    Dashboard
+                    <span class="sidebar-label">Dashboard</span>
                 </button>
-                <button type="button" class="sidebar-nav-item active" data-nav="chat" onclick="openChatPanel()">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-                    Chat
-                </button>
-                <button type="button" class="sidebar-nav-item" data-nav="settings" onclick="openSettingsPanel()">
+                <button type="button" class="sidebar-nav-item" data-nav="settings" onclick="openSettingsPanel()" title="Settings" aria-label="Settings">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-                    Settings
+                    <span class="sidebar-label">Settings</span>
                 </button>
             </nav>
             <div class="chat-history-search">
@@ -1380,6 +1475,7 @@
                 </div>
             </div>
         </aside>
+        <div class="sidebar-overlay" id="sidebarOverlay" onclick="closeSidebarDrawer()"></div>
         <button type="button" class="sidebar-reopen" id="sidebarReopen" onclick="toggleSidebar()" title="Open sidebar" aria-label="Open sidebar">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
         </button>
@@ -2645,13 +2741,31 @@
             }
         }
 
+        let chatSuggestionsExpanded = false;
+
         function renderChatSuggestions(questions) {
             const el = $('chatSuggestions');
             if (!el) return;
-            if (!questions || !questions.length) { el.innerHTML = ''; return; }
-            el.innerHTML = '<span class="chip-label">Suggested:</span>' + questions.map(q =>
+            if (Array.isArray(questions)) state.suggestedQuestions = questions;
+            const list = state.suggestedQuestions || [];
+            // Empty-chat aid only: once the conversation has started the
+            // bar hides so it never competes with reports/input.
+            const hasConversation = Array.isArray(currentMessages) && currentMessages.length > 0;
+            if (hasConversation || !list.length) { el.innerHTML = ''; el.style.display = 'none'; return; }
+            el.style.display = '';
+            const MAX_VISIBLE = 5;
+            const visible = chatSuggestionsExpanded ? list : list.slice(0, MAX_VISIBLE);
+            const moreBtn = (!chatSuggestionsExpanded && list.length > MAX_VISIBLE)
+                ? `<button class="chip chip-more" title="Show all suggestions" onclick="toggleChatSuggestions()">+${list.length - MAX_VISIBLE} more</button>`
+                : '';
+            el.innerHTML = '<span class="chip-label">Suggested:</span>' + visible.map(q =>
                 `<button class="chip" title="${escapeHtml(q)}" onclick="askSuggestedQuestion(this.dataset.q)" data-q="${escapeHtml(q)}">${escapeHtml(q)}</button>`
-            ).join('');
+            ).join('') + moreBtn;
+        }
+
+        function toggleChatSuggestions() {
+            chatSuggestionsExpanded = !chatSuggestionsExpanded;
+            renderChatSuggestions(state.suggestedQuestions || []);
         }
 
         function askSuggestedQuestion(q) {
@@ -2708,6 +2822,7 @@
         }
 
         function newChat() {
+            closeSidebarDrawer();
             loadChatSuggestions();
             state.sessionId = '';
             activeChatId = null;
@@ -2975,11 +3090,37 @@
             saveUiState();
         }
 
-        function toggleSidebar() {
+        function syncSidebarBreakpoint() {
             const sc = $('screenChat');
             if (!sc) return;
-            const collapsed = sc.classList.toggle('sidebar-collapsed');
-            try { localStorage.setItem('sidebar_collapsed', collapsed ? '1' : '0'); } catch (e) {}
+            // No min/max or icon-rail states anymore; clear any legacy
+            // classes from older saved preferences.
+            sc.classList.remove('sidebar-icon-mode', 'sidebar-force-wide', 'sidebar-collapsed');
+            if ((window.innerWidth || 1024) > 768) sc.classList.remove('sidebar-drawer-open');
+        }
+
+        function closeSidebarDrawer() {
+            const sc = $('screenChat');
+            if (sc) sc.classList.remove('sidebar-drawer-open');
+        }
+
+        function toggleSidebar() {
+            // Mobile only: open/close the drawer. Desktop/tablet sidebar
+            // is always full-width (fixed top, scrollable history, fixed user).
+            const sc = $('screenChat');
+            if (!sc) return;
+            if ((window.innerWidth || 1024) <= 768) sc.classList.toggle('sidebar-drawer-open');
+        }
+
+        function initSidebarLayout() {
+            // Fixed-width scrollable sidebar; drop obsolete resize/collapse
+            // preferences saved by the earlier flexible-sidebar shell.
+            try {
+                localStorage.removeItem('sidebar_width');
+                localStorage.removeItem('sidebar_icon_collapsed');
+            } catch (e) {}
+            syncSidebarBreakpoint();
+            window.addEventListener('resize', syncSidebarBreakpoint);
         }
 
 
@@ -3045,6 +3186,7 @@
             // Never open another API's (config) conversation.
             if (chat.configId && state.currentConfigId && chat.configId !== state.currentConfigId) return;
             if (chat.db && state.currentDb && chat.db !== state.currentDb) return;
+            closeSidebarDrawer();
             restoringChat = true;
             activeChatId = id;
             state.sessionId = chat.sessionId || '';
@@ -3164,11 +3306,7 @@
         // Sidebar dashboard nav + user card + model picker + quota
         // ============================================================
         function collapseSidebarOnMobile() {
-            if (window.innerWidth <= 600) {
-                const sc = $('screenChat');
-                if (sc) sc.classList.add('sidebar-collapsed');
-                try { localStorage.setItem('sidebar_collapsed', '1'); } catch (e) {}
-            }
+            if (window.innerWidth <= 768) closeSidebarDrawer();
         }
 
         function syncSidebarNav() {
@@ -3621,6 +3759,9 @@
 
             // Render markdown-like content + optional KPI cards + chart data
             const rendered = renderMarkdown(content) + renderKpis(kpis) + renderCharts(charts);
+            // Report cards carry their own Excel/PDF actions in the header;
+            // the generic message Export button would just duplicate them.
+            const hasReportCard = rendered.includes('report-card');
 
             div.innerHTML = `
                 <div class="avatar">${role === 'user' ? escapeHtml((currentUsername().trim()[0] || 'U').toUpperCase()) : '✦'}</div>
@@ -3630,7 +3771,7 @@
                     ${role === 'assistant' ? tokenUsageHtml(usage) : ''}
                     <div class="message-actions" role="menu" aria-label="Message actions">
                         ${role === 'assistant' ? `
-                            <button class="btn btn-ghost btn-sm" onclick="exportLastTable()"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg> Export</button>
+                            ${hasReportCard ? '' : `<button class="btn btn-ghost btn-sm" onclick="exportLastTable()"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg> Export</button>`}
                             <button class="btn btn-ghost btn-sm" onclick="copyMessage(this)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg> Copy</button>
                         ` : ''}
                     </div>
@@ -3648,6 +3789,8 @@
                 syncActiveChat();
                 renderSidebar();
             }
+            // Suggestions are an empty-chat aid only; hide once talking.
+            if (typeof renderChatSuggestions === 'function') renderChatSuggestions(state.suggestedQuestions || []);
         }
 
         function showTyping() {
@@ -3844,6 +3987,10 @@
             // Bold/italic
             html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
             html = html.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+            // Underscore italics used by backend report lines
+            // (_Complete book_, _Undated entries..._): only at word
+            // boundaries so snake_case values (closing_stock_pl) survive.
+            html = html.replace(/(^|[\s>(])_([^_\n]+)_(?=[\s<.,;:)]|$)/g, '$1<em>$2</em>');
 
             // Headers
             html = html.replace(/^### (.*$)/gm, '<h3>$1</h3>');
@@ -3879,6 +4026,7 @@
 
         // Parse pipe markdown tables line-by-line: allows `:`-alignment separators,
         // missing trailing `|`, and rows without a trailing pipe; needs header + separator + >=1 body row.
+        const REPORT_PAGE_SIZE = 25;
         function renderMarkdownTables(text) {
             const lines = text.split('\n');
             const out = [];
@@ -3897,6 +4045,175 @@
                 return s.split('|').every(cell => /^\s*:?-+:?\s*$/.test(cell));
             };
             const splitCells = (l) => l.trim().replace(/^\|/, '').replace(/\|\s*$/, '').split('|').map(c => c.trim());
+            // --- Report-card helpers (meta reports only) ---
+            // The backend report preamble (title/company/dates/summary lines)
+            // sits in `out` just above its table; for the FIRST meta table we
+            // fold that preamble into a compact card header instead of
+            // repeating it as long chat text. Display-only: numbers are read
+            // from the already-generated lines, never recomputed/replaced.
+            const stripTags = (s) => String(s || '').replace(/<[^>]+>/g, '')
+                .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+                .replace(/&#39;/g, "'").replace(/&amp;/g, '&').trim();
+            const cellText = (c) => stripTags(c).replace(/\*\*/g, '').trim();
+            const REPORT_META_LABELS = {
+                'company': 'Company', 'branch': 'Branch', 'financial year': 'Financial Year',
+                'date from': 'Date From', 'date to': 'Date To', 'as-of date': 'As-of Date',
+                'printed': 'Printed', 'view': 'View', 'filters': 'Filters',
+            };
+            function parseReportPreamble(preLines) {
+                const kpis = [], pills = [], notes = [], filtersParts = [], extra = {};
+                let sectionHeading = '';
+                const skipKpi = (label) => /^total (debit|credit) \(closing balances\)$/i.test(label)
+                    || /^difference \(dr/i.test(label);
+                for (const raw of preLines) {
+                    const trimmed = String(raw || '').trim();
+                    if (/^<h[1-6]>/.test(trimmed)) { const ht = stripTags(trimmed); if (ht) sectionHeading = ht; continue; }
+                    if (!trimmed || /<em>/.test(trimmed)) continue;
+                    const text = stripTags(trimmed);
+                    if (!text) continue;
+                    const subM = text.match(/^_(.*)_$/);
+                    if (subM) { extra.Subtitle = subM[1].trim(); continue; }
+                    const closeM = text.match(/^Closing Balance:\s*(Dr|Cr)\s*(-?[\d,]+(?:\.\d+)?)/i);
+                    if (closeM) {
+                        pills.push({ text: `Closing ${closeM[1]} Rs. ${formatNumber(parseFloat(closeM[2].replace(/,/g, '')))}`, kind: '' });
+                        continue;
+                    }
+                    if (/balanc|reconcil|continuity|mismatch|identity break/i.test(text)
+                        && !/^(opening|period|closing dr|closing cr|total debit|total credit|difference|balance sheet difference)/i.test(text)) {
+                        pills.push({ text, kind: /⚠|not balanced|mismatch|break/i.test(text) ? 'warn' : 'ok' });
+                        continue;
+                    }
+                    const segments = text.split('|').map(s => s.trim()).filter(Boolean);
+                    let consumed = segments.length > 0;
+                    const textSegs = [];
+                    for (const seg of segments) {
+                        const labM = seg.match(/^([^:]{2,64}):\s*(.*)$/);
+                        const label = labM ? labM[1].trim() : '';
+                        if (label && REPORT_META_LABELS[label.toLowerCase()]) {
+                            extra[REPORT_META_LABELS[label.toLowerCase()]] = labM[2].trim();
+                            continue;
+                        }
+                        const m = seg.match(/^([^:]{2,64}):\s*(?:Rs\.\s*)?(-?[\d,]+(?:\.\d+)?)(.*)$/);
+                        if (m) {
+                            if (!skipKpi(label)) {
+                                const suffix = (m[3] || '').trim();
+                                kpis.push({
+                                    label, value: parseFloat(m[2].replace(/,/g, '')),
+                                    suffix: /^(dr|cr)\.?$/i.test(suffix) ? suffix.replace(/\.$/, '') : '',
+                                });
+                            }
+                            continue;
+                        }
+                        if (labM) { textSegs.push(seg); continue; }
+                        consumed = false;
+                    }
+                    if (consumed) {
+                        if (textSegs.length) filtersParts.push(textSegs.join(' | '));
+                    } else {
+                        notes.push(text.replace(/^_/, '').replace(/_$/, ''));
+                    }
+                }
+                return { kpis, pills, notes, filtersParts, extra, sectionHeading };
+            }
+            function buildReportCardHead(metaObj, parsed, ctx) {
+                const meta = metaObj || {};
+                const p = parsed || { kpis: [], pills: [], notes: [], filtersParts: [], extra: {} };
+                const title = String(meta.heading || meta.title || 'Report').trim();
+                const company = String(meta.company || p.extra.Company || '').trim();
+                const subtitle = String(meta.subtitle || '').trim();
+                const accountM = subtitle.match(/^(?:single account|account|ledger):\s*(.+)$/i);
+                const account = accountM ? accountM[1].trim() : '';
+                const repDate = String(meta.as_of_date || meta.to_date || '').trim();
+                const subParts = [];
+                if (company) subParts.push(company);
+                if (account && !title.includes(account)) subParts.push(account);
+                if (repDate) subParts.push(`As of ${/^\d{4}-\d{2}-\d{2}$/.test(repDate) ? formatDate(repDate) : repDate}`);
+                const titleLC = String(meta.title || title).toLowerCase();
+                let badge = '';
+                if (titleLC.includes('trial balance')) {
+                    badge = `<span class="report-badge ${ctx.isSingle ? 'warn' : 'ok'}">${ctx.isSingle ? 'Single-account Trial Balance' : 'Company-wide Trial Balance'}</span>`;
+                } else if (/ledger/.test(titleLC)) {
+                    badge = `<span class="report-badge">${escapeHtml(String(meta.title || 'Ledger'))}</span>`;
+                }
+                // Short section heading from the preamble (e.g. "Assets" on a
+                // Balance Sheet's first table) becomes a badge; long/duplicated
+                // headings already covered by the title are skipped.
+                if (p.sectionHeading && p.sectionHeading.length <= 30
+                    && !title.includes(p.sectionHeading) && !/trial balance/i.test(titleLC)) {
+                    badge += `<span class="report-badge">${escapeHtml(p.sectionHeading)}</span>`;
+                }
+                const pills = (p.pills || []).slice();
+                if (titleLC.includes('trial balance')
+                    && !pills.some(x => /balanc|closing (dr|cr)/i.test(x.text))) {
+                    const hdr = ctx.headerCells || [];
+                    const di = hdr.findIndex(h => /closing dr/i.test(stripTags(h)));
+                    const ci = hdr.findIndex(h => /closing cr/i.test(stripTags(h)));
+                    if (ctx.totalRowCells && di >= 0 && ci >= 0) {
+                        const num = (s) => parseFloat(cellText(s).replace(/,/g, '')) || 0;
+                        const diff = num(ctx.totalRowCells[di]) - num(ctx.totalRowCells[ci]);
+                        if (ctx.isSingle) {
+                            pills.push({ text: `Closing ${diff >= 0 ? 'Dr' : 'Cr'} Rs. ${formatNumber(Math.abs(diff))}`, kind: '' });
+                        } else if (Math.abs(diff) < 0.005) {
+                            pills.push({ text: 'Balanced ✓ — Total Dr. = Total Cr.', kind: 'ok' });
+                        } else {
+                            pills.push({ text: `Not balanced ⚠ — Difference (Dr − Cr): Rs. ${formatNumber(Math.abs(diff))}`, kind: 'warn' });
+                        }
+                    }
+                }
+                const kpiHtml = (p.kpis && p.kpis.length)
+                    ? `<div class="report-kpis">${p.kpis.map(k => `<div class="report-kpi" title="${escapeAttr(k.label)}: Rs. ${formatNumber(k.value)}${k.suffix ? ' ' + escapeAttr(k.suffix) : ''}"><div class="rk-label">${escapeHtml(k.label)}</div><div class="rk-val">Rs. ${formatNumber(k.value)}${k.suffix ? ' ' + escapeHtml(k.suffix) : ''}</div></div>`).join('')}</div>`
+                    : '';
+                // Closing Dr/Cr KPI cards already state the closing balance;
+                // drop the duplicate closing pill when they are present.
+                const shownPills = (p.kpis || []).some(k => /^closing (dr|cr)/i.test(k.label))
+                    ? pills.filter(x => !/^closing (dr|cr) rs/i.test(x.text))
+                    : pills;
+                const pillHtml = shownPills.length
+                    ? `<div class="report-status">${shownPills.map(x => `<span class="report-badge ${x.kind || ''}">${escapeHtml(x.text)}</span>`).join('')}</div>`
+                    : '';
+                const noteHtml = (p.notes && p.notes.length)
+                    ? `<div class="report-notes">${p.notes.map(n => `<div>${escapeHtml(n)}</div>`).join('')}</div>`
+                    : '';
+                const metaRows = [];
+                const addRow = (label, val) => { const v = String(val || '').trim(); if (v) metaRows.push([label, v]); };
+                addRow('Company', meta.company || p.extra.Company);
+                addRow('Branch', meta.branch || p.extra.Branch);
+                addRow('Financial Year', meta.financial_year || p.extra['Financial Year']);
+                addRow('Date From', meta.from_date || p.extra['Date From']);
+                addRow('Date To', meta.to_date || p.extra['Date To']);
+                addRow('As-of Date', meta.as_of_date || p.extra['As-of Date']);
+                addRow('Printed', meta.print_datetime || p.extra.Printed);
+                addRow('View', meta.view || p.extra.View);
+                addRow('Filters', meta.filters || (p.filtersParts || []).join(' · '));
+                const metaNotes = Array.isArray(meta.notes) ? meta.notes.filter(Boolean) : [];
+                const detailsHtml = (metaRows.length || metaNotes.length)
+                    ? `<details class="report-meta"><summary>Report details</summary>${metaRows.length ? `<dl class="report-meta-grid">${metaRows.map(([l, v]) => `<div class="report-meta-item"><dt>${escapeHtml(l)}</dt><dd>${escapeHtml(v)}</dd></div>`).join('')}</dl>` : ''}${metaNotes.length ? `<ul class="report-meta-notes">${metaNotes.map(n => `<li>${escapeHtml(n)}</li>`).join('')}</ul>` : ''}</details>`
+                    : '';
+                const hideSearch = titleLC === 'detailed ledger';
+                const actionsHtml = `<div class="report-actions">${hideSearch ? '' : `<input type="text" class="report-search-input" placeholder="Search table..." oninput="filterTable(this)" aria-label="Search table">`}<button type="button" class="table-export-btn" title="Download this report as Excel" onclick="exportTableDirect(this, 'xlsx')">Excel</button><button type="button" class="table-export-btn" title="Download this report as PDF" onclick="exportTableDirect(this, 'pdf')">PDF</button></div>`;
+                return `<div class="report-head"><div class="report-head-main"><div class="report-title">${escapeHtml(title)}</div>${subParts.length ? `<div class="report-sub">${escapeHtml(subParts.join(' · '))}</div>` : ''}${badge ? `<div class="report-badges">${badge}</div>` : ''}</div>${actionsHtml}</div>${detailsHtml}${kpiHtml}${pillHtml}${noteHtml}`;
+            }
+            const buildLedgerFiltersHtml = () => `<div class="ledger-filters">`
+                + `<input type="text" class="ledger-search" placeholder="Search voucher no, date, miti, type, particulars, narration, amount..." oninput="ledgerFilter(this)" aria-label="Search ledger transactions">`
+                + `<label class="ledger-f-label">From <input type="date" class="ledger-date-from" onchange="ledgerFilter(this)"></label>`
+                + `<label class="ledger-f-label">To <input type="date" class="ledger-date-to" onchange="ledgerFilter(this)"></label>`
+                + `<select class="ledger-vtype" onchange="ledgerFilter(this)" aria-label="Voucher type"><option value="">Voucher Type: All</option></select>`
+                + `<select class="ledger-side" onchange="ledgerFilter(this)" aria-label="Debit or credit"><option value="">All entries</option><option value="dr">Debit only</option><option value="cr">Credit only</option></select>`
+                + `<button type="button" class="table-export-btn" onclick="ledgerReset(this)">Clear</button>`
+                + `<span class="ledger-filtered-info"></span></div>`;
+            const fmtCellNum = (c) => {
+                const m = String(c).match(/^(<strong>)?(-?[\d,]+\.\d+)(<\/strong>)?$/);
+                if (!m) return c;
+                const n = parseFloat(m[2].replace(/,/g, ''));
+                return Number.isFinite(n) ? (m[1] || '') + formatNumber(n) + (m[3] || '') : c;
+            };
+            const isTotalCells = (cells) => (cells || []).slice(0, 3)
+                .some(c => /^(subtotal|total|grand total|totals)\b/i.test(cellText(c)));
+            const isOpeningCells = (cells, hdrs) => {
+                const vi = (hdrs || []).findIndex(h => /voucher type|source/i.test(stripTags(h)));
+                return vi >= 0 && /^opening$/i.test(cellText((cells || [])[vi] || ''));
+            };
+            let reportCardBuilt = false;
             while (i < lines.length) {
                 const metaLine = lines[i].trim();
                 if (metaLine.startsWith('@@REPORT_META@@')) {
@@ -3947,24 +4264,68 @@
                                 activeMeta.used = true;
                             }
                         }
-                        const rowsHtml = bodyRows.map(cells =>
-                            '<tr>' + cells.map((c, idx) => {
+                        const rowsHtml = bodyRows.map(cells => {
+                            const rowCls = isTotalCells(cells) ? ' class="row-total"'
+                                : (isOpeningCells(cells, headerCells) ? ' class="row-opening"' : '');
+                            return '<tr' + rowCls + '>' + cells.map((c, idx) => {
                                 const al = colAlign[idx] || 'center';
-                                const isNum = /^-?[\d,]+\.?\d*$/.test(c.replace(/,/g, ''));
+                                const txt = cellText(c);
+                                const isNum = /^-?[\d,]+\.?\d*$/.test(txt.replace(/,/g, ''));
                                 // Change columns (Difference / Change headers):
                                 // green for positive, red for negative values
                                 // (sign optional; "New"/"N/A" stay neutral).
                                 const isChgCol = /difference|change/i.test(headerCells[idx] || '');
-                                const chgNum = parseFloat(c.replace(/,/g, ''));
+                                const chgNum = parseFloat(txt.replace(/,/g, ''));
                                 const chgCls = isChgCol && chgNum > 0 ? ' chg-pos'
                                     : isChgCol && chgNum < 0 ? ' chg-neg' : '';
                                 // `number` only in right-aligned columns: header and
                                 // cells always keep the SAME alignment per column.
-                                return `<td class="align-${al}${isNum && al === 'right' ? ' number' : ''}${chgCls}">${c}</td>`;
-                            }).join('') + '</tr>'
-                        ).join('');
+                                // Decimal amounts are re-grouped en-IN (Rs. 1,00,000.00).
+                                const disp = (isNum && al === 'right') ? fmtCellNum(c) : c;
+                                return `<td class="align-${al}${isNum && al === 'right' ? ' number' : ''}${chgCls}">${disp}</td>`;
+                            }).join('') + '</tr>';
+                        }).join('');
                         const metaAttr = activeMeta ? ` data-report-meta="${activeMeta.token}"` : '';
-                        out.push(`<div class="table-wrapper${colCount >= 8 ? ' wide' : ''}"${metaAttr}><div class="table-search"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><input type="text" placeholder="Search table..." oninput="filterTable(this)"><button type="button" class="table-export-btn" title="Download this table as Excel" onclick="exportTableDirect(this, 'xlsx')">Excel</button><button type="button" class="table-export-btn" title="Download this table as PDF" onclick="exportTableDirect(this, 'pdf')">PDF</button></div><table><thead>${groupHtml}<tr>${headerHtml}</tr></thead><tbody>${rowsHtml}</tbody></table></div>`);
+                        const wideCls = colCount >= 8 ? ' wide' : '';
+                        const totalRowCells = bodyRows.find(r => isTotalCells(r)) || null;
+                        const nonTotalCount = bodyRows.filter(r => !isTotalCells(r)).length;
+                        const titleLC = String(metaObj && metaObj.title || '').toLowerCase();
+                        const isDetailedLedger = titleLC === 'detailed ledger';
+                        const isSingle = !!metaObj && (/^single account/i.test(String(metaObj.subtitle || ''))
+                            || (!String(metaObj.subtitle || '').trim()
+                                && titleLC.includes('trial balance') && nonTotalCount === 1));
+                        const pagHtml = nonTotalCount > REPORT_PAGE_SIZE
+                            ? `<div class="report-pagination"><button type="button" class="table-export-btn report-page-btn" data-dir="-1" onclick="reportPage(this,-1)">‹ Prev</button><span class="report-page-info"></span><button type="button" class="table-export-btn report-page-btn" data-dir="1" onclick="reportPage(this,1)">Next ›</button></div>`
+                            : '';
+                        const tableHtml = `<div class="report-table-scroll"><table><thead>${groupHtml}<tr>${headerHtml}</tr></thead><tbody>${rowsHtml}</tbody></table></div>`;
+                        if (metaObj && !reportCardBuilt) {
+                            // First meta table of the message: fold the report
+                            // preamble (since the last heading, table-free
+                            // segment) into the card header/KPIs.
+                            reportCardBuilt = true;
+                            let start = -1, startH2 = -1;
+                            for (let k = out.length - 1; k >= 0; k--) {
+                                const t = out[k];
+                                if (t.includes('<table') || t.includes('table-wrapper') || t.includes('<pre')) break;
+                                if (/^\s*<h1>/.test(t)) start = k;
+                                else if (/^\s*<h2>/.test(t)) startH2 = k;
+                            }
+                            if (start < 0) start = startH2;
+                            let parsed = null;
+                            if (start >= 0) {
+                                parsed = parseReportPreamble(out.slice(start));
+                                out.splice(start, out.length - start);
+                            }
+                            const headHtml = buildReportCardHead(metaObj, parsed, { headerCells, totalRowCells, isSingle });
+                            out.push(`<div class="table-wrapper${wideCls} report-card${isDetailedLedger ? ' ledger-report' : ''}"${metaAttr}>${headHtml}${isDetailedLedger ? buildLedgerFiltersHtml() : ''}${tableHtml}${pagHtml}</div>`);
+                        } else if (metaObj) {
+                            // Later tables of the same report (undated/stock
+                            // disclosures): compact sub-table, no repeated
+                            // card header, exports still carry the meta.
+                            out.push(`<div class="table-wrapper${wideCls} report-subtable"${metaAttr}><div class="table-search"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><input type="text" placeholder="Search table..." oninput="filterTable(this)"><button type="button" class="table-export-btn" title="Download this table as Excel" onclick="exportTableDirect(this, 'xlsx')">Excel</button><button type="button" class="table-export-btn" title="Download this table as PDF" onclick="exportTableDirect(this, 'pdf')">PDF</button></div>${tableHtml}${pagHtml}</div>`);
+                        } else {
+                            out.push(`<div class="table-wrapper${wideCls}"${metaAttr}><div class="table-search"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><input type="text" placeholder="Search table..." oninput="filterTable(this)"><button type="button" class="table-export-btn" title="Download this table as Excel" onclick="exportTableDirect(this, 'xlsx')">Excel</button><button type="button" class="table-export-btn" title="Download this table as PDF" onclick="exportTableDirect(this, 'pdf')">PDF</button></div><table><thead>${groupHtml}<tr>${headerHtml}</tr></thead><tbody>${rowsHtml}</tbody></table></div>`);
+                        }
                         i = j;
                         continue;
                     }
@@ -3982,11 +4343,192 @@
                 th.addEventListener('click', () => sortTable(table, idx, th));
             });
 
-            // Search
-            const searchInput = table.parentElement?.querySelector('.table-search input');
+            // Search (legacy toolbar input or report-card header input)
+            const wrap = table.closest('.table-wrapper');
+            const searchInput = wrap?.querySelector('.table-search input, .report-search-input');
             if (searchInput) {
                 searchInput.addEventListener('input', (e) => filterTable(e.target));
             }
+            initReportPagination(table);
+            if (wrap?.classList.contains('ledger-report')) initLedgerFilters(wrap);
+            // Click a TOTAL/Subtotal row to collapse/expand its detail rows.
+            // View-only: exports still include collapsed rows, and search
+            // filtering (filter-hidden) is independent.
+            wrap?.querySelectorAll('tr.row-total').forEach(tr => {
+                tr.style.cursor = 'pointer';
+                tr.title = 'Click to collapse or expand this group';
+                tr.addEventListener('click', () => {
+                    const rows = Array.from(tr.parentElement.querySelectorAll('tr'));
+                    const idx = rows.indexOf(tr);
+                    const targets = [];
+                    for (let j = idx - 1; j >= 0; j--) {
+                        if (rows[j].classList.contains('row-total')) break;
+                        targets.unshift(rows[j]);
+                    }
+                    if (!targets.length) return;
+                    const collapse = targets.some(r => !r.classList.contains('group-hidden'));
+                    targets.forEach(r => r.classList.toggle('group-hidden', collapse));
+                    tr.classList.toggle('group-collapsed', collapse);
+                });
+            });
+        }
+
+        // --- Report pagination: pages of REPORT_PAGE_SIZE data rows.
+        // The TOTAL row stays pinned/visible on every page (unless filtered
+        // out by search). Page-hidden rows are NOT filter-hidden, so exports
+        // still include every row the user has not searched away. ---
+        function applyReportPagination(wrap) {
+            if (!wrap || !wrap.querySelector('.report-pagination')) return;
+            const tbody = wrap.querySelector('tbody');
+            if (!tbody) return;
+            const rows = Array.from(tbody.querySelectorAll('tr:not(.row-total)'));
+            const visible = rows.filter(r => !r.classList.contains('filter-hidden'));
+            let page = parseInt(wrap.dataset.page || '1', 10) || 1;
+            const pages = Math.max(1, Math.ceil(visible.length / REPORT_PAGE_SIZE));
+            page = Math.min(Math.max(1, page), pages);
+            wrap.dataset.page = String(page);
+            const start = (page - 1) * REPORT_PAGE_SIZE;
+            const onPage = new Set(visible.slice(start, start + REPORT_PAGE_SIZE));
+            rows.forEach(r => {
+                if (r.classList.contains('filter-hidden')) { r.classList.remove('page-hidden'); return; }
+                r.classList.toggle('page-hidden', !onPage.has(r));
+            });
+            const total = wrap.querySelector('tr.row-total');
+            if (total && !total.classList.contains('filter-hidden')) total.classList.remove('page-hidden');
+            const info = wrap.querySelector('.report-page-info');
+            if (info) info.textContent = `Page ${page} of ${pages} · ${visible.length} row${visible.length === 1 ? '' : 's'}`;
+            wrap.querySelectorAll('.report-page-btn').forEach(b => {
+                const d = Number(b.dataset.dir || 0);
+                b.disabled = d < 0 ? page <= 1 : page >= pages;
+            });
+        }
+
+        function reportPage(btn, dir) {
+            const wrap = btn.closest('.table-wrapper');
+            if (!wrap) return;
+            wrap.dataset.page = String((parseInt(wrap.dataset.page || '1', 10) || 1) + dir);
+            applyReportPagination(wrap);
+        }
+
+        function initReportPagination(table) {
+            const wrap = table.closest('.table-wrapper');
+            if (!wrap) return;
+            if (!(wrap.classList.contains('report-card') || wrap.classList.contains('report-subtable')
+                || wrap.classList.contains('wide'))) return;
+            const dataRows = wrap.querySelectorAll('tbody tr:not(.row-total)').length;
+            if (dataRows <= REPORT_PAGE_SIZE) return;
+            if (!wrap.querySelector('.report-pagination')) {
+                const bar = document.createElement('div');
+                bar.className = 'report-pagination';
+                bar.innerHTML = `<button type="button" class="table-export-btn report-page-btn" data-dir="-1" onclick="reportPage(this,-1)">‹ Prev</button><span class="report-page-info"></span><button type="button" class="table-export-btn report-page-btn" data-dir="1" onclick="reportPage(this,1)">Next ›</button>`;
+                wrap.appendChild(bar);
+            }
+            wrap.dataset.page = '1';
+            applyReportPagination(wrap);
+        }
+
+        // --- Detailed Ledger filters (only on .ledger-report cards) ---
+        // Pure matcher over plain cell strings: testable without DOM, and
+        // filtering only toggles visibility classes — backend running
+        // balances/totals are never recomputed or altered.
+        function ledgerNum(txt) {
+            const n = parseFloat(String(txt == null ? '' : txt).replace(/,/g, ''));
+            return Number.isFinite(n) ? n : 0;
+        }
+
+        function ledgerRowMatches(cells, f) {
+            const q = String(f.q || '').toLowerCase();
+            if (q && !cells.join(' ').toLowerCase().includes(q)) return false;
+            const date = String(cells[f.idx.date] || '').trim().slice(0, 10);
+            if (f.from && date && date < f.from) return false;
+            if (f.to && date && date > f.to) return false;
+            if (f.vtype && String(cells[f.idx.vtype] || '').trim().toLowerCase()
+                !== String(f.vtype).trim().toLowerCase()) return false;
+            const dr = ledgerNum(cells[f.idx.dr]), cr = ledgerNum(cells[f.idx.cr]);
+            if (f.side === 'dr' && !(dr > 0)) return false;
+            if (f.side === 'cr' && !(cr > 0)) return false;
+            const amt = Math.max(dr, cr);
+            if (f.minAmt !== '' && f.minAmt != null && amt < Number(f.minAmt)) return false;
+            if (f.maxAmt !== '' && f.maxAmt != null && amt > Number(f.maxAmt)) return false;
+            return true;
+        }
+
+        function ledgerColIndex(wrap) {
+            const table = wrap.querySelector('table');
+            const heads = table
+                ? Array.from(table.querySelectorAll('thead tr:last-child th')).map(th => th.textContent.trim().toLowerCase())
+                : [];
+            const find = (re, fallback) => { const i = heads.findIndex(h => re.test(h)); return i >= 0 ? i : fallback; };
+            return {
+                date: find(/^date$/, 0),
+                vtype: find(/voucher type|^source$/, 3),
+                dr: find(/^debit/, 6),
+                cr: find(/^credit/, 7),
+            };
+        }
+
+        function ledgerApplyFilters(wrap) {
+            const table = wrap.querySelector('table');
+            if (!table) return;
+            const idx = ledgerColIndex(wrap);
+            const val = (sel) => { const el = wrap.querySelector(sel); return el ? el.value : ''; };
+            const f = {
+                q: val('.ledger-search'), from: val('.ledger-date-from'), to: val('.ledger-date-to'),
+                vtype: val('.ledger-vtype'), side: val('.ledger-side'),
+                minAmt: val('.ledger-amt-min'), maxAmt: val('.ledger-amt-max'), idx,
+            };
+            const anyFilter = !!(f.q || f.from || f.to || f.vtype || f.side
+                || (f.minAmt !== '' && f.minAmt != null) || (f.maxAmt !== '' && f.maxAmt != null));
+            let fDr = 0, fCr = 0, fCount = 0;
+            table.querySelectorAll('tbody tr').forEach(row => {
+                const cells = Array.from(row.cells).map(c => c.textContent);
+                if (row.classList.contains('row-total')) {
+                    // Period TOTAL row stays visible as the full-period
+                    // reference; the info line below shows filtered sums.
+                    row.classList.remove('filter-hidden', 'page-hidden');
+                    row.style.display = '';
+                    return;
+                }
+                const match = ledgerRowMatches(cells, f);
+                row.classList.toggle('filter-hidden', !match);
+                row.style.display = match ? '' : 'none';
+                if (match) {
+                    fDr += ledgerNum(cells[idx.dr]); fCr += ledgerNum(cells[idx.cr]); fCount++;
+                }
+            });
+            const info = wrap.querySelector('.ledger-filtered-info');
+            if (info) {
+                info.textContent = `${anyFilter ? 'Filtered' : 'Showing'}: ${fCount} row${fCount === 1 ? '' : 's'} · Dr ${formatNumber(fDr)} · Cr ${formatNumber(fCr)}`;
+            }
+            wrap.dataset.page = '1';
+            applyReportPagination(wrap);
+        }
+
+        function ledgerFilter(el) {
+            const wrap = el.closest('.table-wrapper');
+            if (wrap) ledgerApplyFilters(wrap);
+        }
+
+        function ledgerReset(btn) {
+            const wrap = btn.closest('.table-wrapper');
+            if (!wrap) return;
+            wrap.querySelectorAll('input, select').forEach(i => { i.value = ''; });
+            ledgerApplyFilters(wrap);
+        }
+
+        function initLedgerFilters(wrap) {
+            const sel = wrap.querySelector('.ledger-vtype');
+            if (sel) {
+                const idx = ledgerColIndex(wrap);
+                const types = new Set();
+                wrap.querySelectorAll('tbody tr:not(.row-total)').forEach(row => {
+                    const v = (row.cells[idx.vtype]?.textContent || '').trim();
+                    if (v) types.add(v);
+                });
+                sel.innerHTML = '<option value="">Voucher Type: All</option>'
+                    + Array.from(types).sort().map(v => `<option value="${escapeAttr(v)}">${escapeHtml(v)}</option>`).join('');
+            }
+            ledgerApplyFilters(wrap);
         }
 
         function sortTable(table, colIdx, th) {
@@ -4000,7 +4542,10 @@
                 if (h !== th) { h.classList.remove('sorted-asc', 'sorted-desc'); }
             });
 
-            rows.sort((a, b) => {
+            // TOTAL row is pinned last and never sorted into the data.
+            const totalRow = rows.find(r => r.classList.contains('row-total')) || null;
+            const dataRows = rows.filter(r => r !== totalRow);
+            dataRows.sort((a, b) => {
                 const aVal = a.cells[colIdx]?.textContent.trim() || '';
                 const bVal = b.cells[colIdx]?.textContent.trim() || '';
                 const aNum = parseFloat(aVal.replace(/,/g, ''));
@@ -4011,18 +4556,24 @@
                 return isAsc ? aVal.localeCompare(bVal) : bVal.localeCompare(aVal);
             });
 
-            rows.forEach(r => tbody.appendChild(r));
+            dataRows.forEach(r => tbody.appendChild(r));
+            if (totalRow) tbody.appendChild(totalRow);
+            applyReportPagination(table.closest('.table-wrapper'));
         }
 
         function filterTable(input) {
             const filter = input.value.toLowerCase();
-            const table = input.closest('.table-wrapper')?.querySelector('table');
+            const wrap = input.closest('.table-wrapper');
+            const table = wrap?.querySelector('table');
             if (!table) return;
             const rows = table.querySelectorAll('tbody tr');
             rows.forEach(row => {
                 const text = row.textContent.toLowerCase();
-                row.style.display = text.includes(filter) ? '' : 'none';
+                const match = text.includes(filter);
+                row.classList.toggle('filter-hidden', !match);
+                row.style.display = match ? '' : 'none';
             });
+            if (wrap) { wrap.dataset.page = '1'; applyReportPagination(wrap); }
         }
 
         function copyMessage(btn) {
@@ -4062,7 +4613,10 @@
 
         function extractTableData(table) {
             const headers = Array.from(table.querySelectorAll('thead tr:last-child th')).map(th => th.textContent.trim());
-            const rows = Array.from(table.querySelectorAll('tbody tr')).filter(r => r.style.display !== 'none');
+            // Export excludes search-filtered rows only; pagination-hidden
+            // rows (other pages) are still part of the report.
+            const rows = Array.from(table.querySelectorAll('tbody tr'))
+                .filter(r => !r.classList.contains('filter-hidden') && r.style.display !== 'none');
             return rows.map(row => {
                 const obj = {};
                 Array.from(row.cells).forEach((cell, i) => {
@@ -4373,7 +4927,7 @@
                 const su = $('sidebarUser');
                 if (um && su && !um.classList.contains('hidden') && !su.contains(e.target)) closeUserMenu();
             });
-            try { if (localStorage.getItem('sidebar_collapsed') === '1') $('screenChat').classList.add('sidebar-collapsed'); } catch (e) {}
+            try { initSidebarLayout(); } catch (e) {}
             loadConfigs();
             renderApiOptions();
 

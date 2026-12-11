@@ -3050,7 +3050,7 @@ def _render_ledger_dashboard(data: dict, include_dashboard_details: bool = False
         heading=f"Detailed Ledger — {ledger}",
         filters="; ".join(meta_bits) if meta_bits else None,
         grouped_headers=[
-            {"label": "Transaction", "span": 5},
+            {"label": "Transaction", "span": 6},
             {"label": "Amount", "span": 2},
             {"label": "Balance", "span": 1},
         ],
@@ -3103,8 +3103,8 @@ def _render_ledger_dashboard(data: dict, include_dashboard_details: bool = False
 
     lines.append(_report_marker(report_meta))
     lines += [
-        "| Date | Miti | Voucher No. | Source | Particulars | Debit | Credit | Running Balance |",
-        "| --- | --- | --- | --- | --- | ---: | ---: | ---: |",
+        "| Date | Miti | Voucher No. | Voucher Type | Particulars | Narration | Debit | Credit | Running Balance |",
+        "| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: |",
     ]
     running = opening
     total_debit = total_credit = 0.0
@@ -3115,15 +3115,17 @@ def _render_ledger_dashboard(data: dict, include_dashboard_details: bool = False
             running = _r2(running + dr - cr)
             total_debit = _r2(total_debit + dr)
             total_credit = _r2(total_credit + cr)
-            particulars = (r.get("Narration") or r.get("narration")
-                           or r.get("GlDesc") or r.get("Source") or "—")
+            narration = r.get("Narration") or r.get("narration") or ""
+            particulars = (r.get("GlDesc") or r.get("Ledger") or narration
+                           or r.get("Source") or "—")
             lines.append(
-                "| {date} | {miti} | {vno} | {src} | {part} | {dr:,.2f} | {cr:,.2f} | {bal} |".format(
+                "| {date} | {miti} | {vno} | {src} | {part} | {narr} | {dr:,.2f} | {cr:,.2f} | {bal} |".format(
                     date=_md_text_cell(_date(r) or "—"),
                     miti=_md_text_cell(r.get("Nepali Miti") or r.get("NepaliMonth") or "—"),
                     vno=_md_text_cell(r.get("VNo") or r.get("Voucher Number") or ""),
                     src=_md_text_cell(r.get("Source") or ""),
                     part=_md_text_cell(particulars),
+                    narr=_md_text_cell(narration or "—"),
                     dr=dr, cr=cr, bal=_fmt_dr_cr(running),
                 )
             )
@@ -3139,16 +3141,17 @@ def _render_ledger_dashboard(data: dict, include_dashboard_details: bool = False
             total_debit = _r2(total_debit + dr)
             total_credit = _r2(total_credit + cr)
             lines.append(
-                "| {date} | {miti} | {vno} | {src} | {part} | {dr:,.2f} | {cr:,.2f} | {bal} |".format(
+                "| {date} | {miti} | {vno} | {src} | {part} | {narr} | {dr:,.2f} | {cr:,.2f} | {bal} |".format(
                     date=_md_text_cell(v.get("vdate") or "—"), miti="—",
                     vno=_md_text_cell(v.get("vno") or ""),
                     src=_md_text_cell(v.get("source_label") or v.get("source") or ""),
                     part=_md_text_cell(v.get("source_label") or v.get("source") or "—"),
+                    narr="—",
                     dr=dr, cr=cr, bal=_fmt_dr_cr(running),
                 )
             )
     lines.append(
-        "| **Total** |  |  |  |  | **{dr:,.2f}** | **{cr:,.2f}** | **{bal}** |".format(
+        "| **Total** |  |  |  |  |  | **{dr:,.2f}** | **{cr:,.2f}** | **{bal}** |".format(
             dr=total_debit, cr=total_credit, bal=_fmt_dr_cr(running)))
     lines += [
         "",
@@ -4798,51 +4801,378 @@ def _render_trial_balance(data: dict, tools, config=None) -> str:
             lines.append(f"⚠ {_md_text_cell(w)}")
     return "\n".join(lines)
 
-def _render_balance_sheet(data: dict, tools) -> str:
+def _bs_asset_category(group) -> str:
+    """Presentation category for an asset group (display only; the tool's
+    asset/liability/equity classification and totals are unchanged)."""
+    g = accounting.normalize_name(group)
+    if re.search(r"fixed asset|non.?current|property|plant|equipment", g):
+        return "Non-current Assets"
+    if re.search(r"\bstock\b|inventory", g):
+        return "Inventory"
+    if re.search(r"debtor|receivable", g):
+        return "Sundry Debtors"
+    if re.search(r"\bcash\b|\bbank\b", g):
+        return "Cash and Bank"
+    if re.search(r"current asset", g):
+        return "Current Assets"
+    return "Other Assets"
+
+
+def _bs_liability_category(group) -> str:
+    """Presentation category for a liability group (display only)."""
+    g = accounting.normalize_name(group)
+    if re.search(r"provision", g):
+        return "Provisions"
+    if re.search(r"loan|borrowing", g):
+        return "Loans"
+    if re.search(r"creditor|payable", g):
+        return "Sundry Creditors"
+    if re.search(r"non.?current|long term", g):
+        return "Non-current Liabilities"
+    if re.search(r"current liabilit|duties|tax payable", g):
+        return "Current Liabilities"
+    return "Other Liabilities"
+
+
+def _bs_equity_category(group) -> str:
+    """Presentation category for an equity group (display only)."""
+    g = accounting.normalize_name(group)
+    if re.search(r"capital", g):
+        return "Capital"
+    if re.search(r"reserve|resurve|surplus|retained", g):
+        return "Reserves & Surplus"
+    return "Other Equity"
+
+
+def _account_bs_classification(row: dict, group_mapping=None):
+    """(kind, presentation category, assumed) for one ledger row.
+
+    Mirrors balance_sheet_pnl's ordering: keyword nature of the account
+    group first, saved group mapping fills gaps, balance sign is the last
+    resort and is flagged via ``assumed``.
+    """
+    grp = str(row.get("grpdesc") or "")
+    mapped = (group_mapping or {}).get(grp)
+    kind = mapped.get("kind", "other") if isinstance(mapped, dict) else "other"
+    classified = accounting.classify_group_kind(grp)
+    if classified != "other":
+        kind = classified
+    assumed = False
+    closing = float(row.get("closing") or 0)
+    if kind not in ("asset", "liability", "equity", "income", "expense"):
+        kind = "asset" if closing >= 0 else "liability"
+        assumed = True
+    category = {
+        "asset": _bs_asset_category(grp),
+        "liability": _bs_liability_category(grp),
+        "equity": _bs_equity_category(grp),
+        "income": "Income (Profit & Loss)",
+        "expense": "Expense (Profit & Loss)",
+    }.get(kind, "Other")
+    return kind, category, assumed
+
+
+def _render_account_balance_sheet(tb_data: dict, tools, config=None,
+                                  group_mapping=None, company_bs: dict = None) -> str:
+    """Single-account Balance Sheet position (balance sheet OF <ledger>).
+
+    A Balance Sheet is a company-wide statement; when one account is named
+    this shows that account's classified position (opening/period/closing)
+    instead of the whole book, with the company totals kept as context.
+    """
+    rows = [r for r in (tb_data.get("rows") or [])
+            if str(r.get("name") or "").upper() != "TOTAL"]
+    if not rows:
+        return f"No balance found for the requested account as of {tb_data.get('as_of') or ''}."
+    row = rows[0]
+    account = str(row.get("name") or "")
+    grp = str(row.get("grpdesc") or "")
+    cat = str(row.get("catagory") or "")
+    code = str(row.get("code") or "")
+    as_of = str(tb_data.get("as_of") or "")
+    kind, category, assumed = _account_bs_classification(row, group_mapping)
+    kind_label = {"asset": "Asset", "liability": "Liability", "equity": "Equity",
+                  "income": "Income", "expense": "Expense"}.get(kind, kind)
+    heading = (f"Balance Sheet — {account} — as of {as_of}" if as_of
+               else f"Balance Sheet — {account}")
+    meta = _report_meta(
+        config, "Balance Sheet", to_date=as_of or None, as_of=as_of or None,
+        subtitle=f"Single account: {account}", view="Account-wise",
+        heading=heading,
+        filters="; ".join(x for x in (
+            f"Group: {grp}" if grp else "", f"Category: {cat}" if cat else "") if x) or None,
+        grouped_headers=[
+            {"label": "Description", "span": 3},
+            {"label": "Opening", "span": 2},
+            {"label": "Period", "span": 2},
+            {"label": "Closing", "span": 2},
+        ],
+        notes=["Single-account position inside the company Balance Sheet; "
+               "company-wide totals are shown below the table for context."],
+    )
+    lines = _report_header_lines(meta)
+    closing = float(row.get("closing") or 0)
+    side = "Dr" if closing >= 0 else "Cr"
+    class_line = (f"**Balance Sheet Classification:** {kind_label} — {category}"
+                  + (f" (Group: {grp})" if grp else "")
+                  + (" ⚠ unmapped group, placed by balance sign" if assumed else ""))
+    lines += [
+        f"**Opening Balance:** {_fmt_dr_cr(float(row.get('opening') or 0))}",
+        f"**Period Debit:** Rs. {float(row.get('period_debit', row.get('debit')) or 0):,.2f} | "
+        f"**Period Credit:** Rs. {float(row.get('period_credit', row.get('credit')) or 0):,.2f}",
+        f"**Closing Balance:** {side} {abs(closing):,.2f} "
+        f"_(single-account position in the company Balance Sheet)_",
+        class_line,
+        "",
+    ]
+    rec = tb_data.get("reconciliation") or {}
+    if rec:
+        if rec.get("reconciles"):
+            lines.append(
+                f"**Ledger reconciliation ✓** — TB closing ({float(rec.get('trial_balance_closing_dated') or 0):,.2f}) "
+                f"= detailed ledger closing ({float(rec.get('ledger_closing_dated') or 0):,.2f}).")
+        else:
+            lines.append(
+                f"**Ledger reconciliation ⚠** — TB closing {float(rec.get('trial_balance_closing_dated') or 0):,.2f} "
+                f"vs ledger closing {float(rec.get('ledger_closing_dated') or 0):,.2f}; "
+                f"difference {float(rec.get('difference') or 0):,.2f}.")
+        lines.append("")
+
+    def _money(v):
+        return f"{float(v or 0):,.2f}"
+
+    lines.append(_report_marker(meta))
+    lines += [
+        "| Account Code | Account | Group | Opening Dr. | Opening Cr. | Period Dr. | Period Cr. | Closing Dr. | Closing Cr. |",
+        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| {code} | {name} | {grp} | {odr} | {ocr} | {pdr} | {pcr} | {cdr} | {ccr} |".format(
+            code=_md_text_cell(code), name=_md_text_cell(account), grp=_md_text_cell(grp),
+            odr=_money(row.get("opening_dr")), ocr=_money(row.get("opening_cr")),
+            pdr=_money(row.get("period_debit", row.get("debit"))),
+            pcr=_money(row.get("period_credit", row.get("credit"))),
+            cdr=_money(row.get("dr_balance")), ccr=_money(row.get("cr_balance"))),
+        "|  | **TOTAL** |  | {odr} | {ocr} | {pdr} | {pcr} | {cdr} | {ccr} |".format(
+            odr=_money(row.get("opening_dr")), ocr=_money(row.get("opening_cr")),
+            pdr=_money(row.get("period_debit", row.get("debit"))),
+            pcr=_money(row.get("period_credit", row.get("credit"))),
+            cdr=_money(row.get("dr_balance")), ccr=_money(row.get("cr_balance"))),
+    ]
+    undated = tb_data.get("undated") or {}
+    undated_rows = undated.get("rows") or []
+    if undated_rows:
+        lines += [
+            "",
+            f"_Undated entries for this account {'included in' if undated.get('included') else 'excluded from'} the dated totals above ({len(undated_rows)} row(s), no date in source):_",
+            "",
+            "| Ledger | Source | Debit | Credit |",
+            "| --- | --- | ---: | ---: |",
+        ]
+        for r in undated_rows:
+            lines.append(
+                "| {name} | {src} | {dr} | {cr} |".format(
+                    name=_md_text_cell(r.get("ledger") or ""), src=_md_text_cell(r.get("source") or ""),
+                    dr=_money(r.get("debit") if r.get("debit") is not None else r.get("raw_debit")),
+                    cr=_money(r.get("credit") if r.get("credit") is not None else r.get("raw_credit"))))
+    if company_bs:
+        _cb = company_bs.get("balance_sheet") or {}
+        lines += [
+            "",
+            f"**Company-wide totals (for context):** Total Assets {float(_cb.get('total_assets') or 0):,.2f} | "
+            f"Total Liabilities {float(_cb.get('total_liabilities') or 0):,.2f} | "
+            f"Total Equity {float(_cb.get('total_equity') or 0):,.2f}",
+            f"_This account sits under {category} in the company Balance Sheet. "
+            "Ask for “balance sheet” without an account name for the full statement._",
+        ]
+    return "\n".join(lines)
+
+
+def _render_balance_sheet(data: dict, tools, config=None) -> str:
     bs = data.get("balance_sheet") or {}
     pl = data.get("profit_loss") or {}
+    _as_of = str(data.get("as_of") or "")
+    meta = _report_meta(
+        config, "Balance Sheet", to_date=_as_of or None, as_of=_as_of or None,
+        view="Balance Sheet & Profit/Loss",
+        heading=f"Balance Sheet — as of {_as_of}" if _as_of else "Balance Sheet — full period",
+        notes=["Assets = Liabilities + Equity (+ current-year profit/loss).",
+               "Undated entries are excluded from dated totals and disclosed separately."],
+    )
+    total_assets = float(bs.get("total_assets") or 0)
+    total_liab = float(bs.get("total_liabilities") or 0)
+    net_profit = float(pl.get("net_profit") or 0)
+    # The tool's total_equity already includes current-year profit/loss;
+    # derive the before-profit subtotal instead of subtracting it again.
+    total_equity_incl = float(bs.get("total_equity") or 0)
+    equity_before_profit = _r2(total_equity_incl - net_profit)
+    difference = float(data.get("mismatch") or 0)
 
-    def _section(title, entries, total_label, total_value, lines):
-        lines += [f"### {title}", "",
+    def _category_section(title, entries, lines):
+        """One presentation category table ending in a Subtotal row."""
+        if not entries:
+            return
+        lines += [f"### {title}", "", _report_marker(meta),
                   "| Group | Debit | Credit | Balance |", "| --- | ---: | ---: | ---: |"]
-        for e in entries or []:
+        tdr = tcr = tbal = 0.0
+        for e in entries:
+            dr = float(e.get("debit") or 0)
+            cr = float(e.get("credit") or 0)
+            bal = float(e.get("balance") or 0)
+            tdr += dr; tcr += cr; tbal += bal
             lines.append(
-                "| {g} | {dr:,.2f} | {cr:,.2f} | {bal:,.2f} |".format(
-                    g=_md_text_cell(e.get("group") or ""),
-                    dr=float(e.get("debit") or 0), cr=float(e.get("credit") or 0),
-                    bal=float(e.get("balance") or 0),
-                )
+                "| – {g} | {dr:,.2f} | {cr:,.2f} | {bal:,.2f} |".format(
+                    g=_md_text_cell(e.get("group") or ""), dr=dr, cr=cr, bal=bal)
             )
-        lines += ["", f"**{total_label}:** {float(total_value or 0):,.2f}", ""]
+        lines.append(
+            "| **Subtotal — {t}** | **{dr:,.2f}** | **{cr:,.2f}** | **{bal:,.2f}** |".format(
+                t=_md_text_cell(title), dr=tdr, cr=tcr, bal=tbal)
+        )
+        lines.append("")
 
-    lines = [f"# Balance Sheet — as of {data.get('as_of') or 'full period'}", ""]
-    _section("Assets", bs.get("assets"), "Total Assets", bs.get("total_assets"), lines)
-    _section("Liabilities", bs.get("liabilities"), "Total Liabilities", bs.get("total_liabilities"), lines)
-    _section("Equity", bs.get("equity"), "Total Equity (before profit)", bs.get("total_equity", 0), lines)
-    # total_equity from the tool already folds in net profit; show components clearly.
-    lines = lines[:-3]  # drop placeholder-edge blank+total from generic section tail handling
+    def _by_category(entries, classifier, order):
+        grouped = {t: [] for t in order}
+        for e in entries or []:
+            grouped.setdefault(classifier(e.get("group") or ""), []).append(e)
+        return [(t, grouped[t]) for t in order if grouped.get(t)]
+
+    lines = _report_header_lines(meta)
     lines += [
-        f"**Add: Net Profit/(Loss) (from P&L):** {float(pl.get('net_profit') or 0):,.2f}",
-        f"**Total Equity incl. profit:** {float(bs.get('total_equity') or 0):,.2f}",
-        "",
-        f"**Total Liabilities & Equity:** {float(bs.get('total_liabilities') or 0) + float(bs.get('total_equity') or 0):,.2f}",
+        f"**Total Assets:** {total_assets:,.2f} | **Total Liabilities:** {total_liab:,.2f}",
+        f"**Total Equity:** {total_equity_incl:,.2f} | **Net Profit/(Loss):** {net_profit:,.2f}",
+        f"**Balance Sheet Difference:** {difference:,.2f}",
     ]
     if data.get("balanced") is True:
         lines.append("**Balance Sheet tally ✓** — Assets = Liabilities + Equity (+ profit)")
     elif data.get("balanced") is False:
-        lines.append(f"**Balance Sheet mismatch ⚠** — Difference: {float(data.get('mismatch') or 0):,.2f}")
-    lines += ["", "## Profit & Loss", ""]
-    _section("Income", pl.get("income"), "Total Income", pl.get("total_income"), lines)
-    _section("Expenses", pl.get("expenses"), "Total Expenses", pl.get("total_expenses"), lines)
+        lines.append(f"**Balance Sheet mismatch ⚠** — Difference (Assets − Liabilities − Equity): {difference:,.2f}")
+    lines.append("")
+
+    for _title, _entries in _by_category(
+            bs.get("assets"), _bs_asset_category,
+            ["Non-current Assets", "Cash and Bank", "Inventory", "Sundry Debtors",
+             "Current Assets", "Other Assets"]):
+        _category_section(_title, _entries, lines)
+    lines.append(f"**Total Assets:** {total_assets:,.2f}")
+    lines.append("")
+    for _title, _entries in _by_category(
+            bs.get("liabilities"), _bs_liability_category,
+            ["Non-current Liabilities", "Current Liabilities", "Loans",
+             "Sundry Creditors", "Provisions", "Other Liabilities"]):
+        _category_section(_title, _entries, lines)
+    lines.append(f"**Total Liabilities:** {total_liab:,.2f}")
+    lines.append("")
+    for _title, _entries in _by_category(
+            bs.get("equity"), _bs_equity_category,
+            ["Capital", "Reserves & Surplus", "Other Equity"]):
+        _category_section(_title, _entries, lines)
     lines += [
-        f"**Direct Expenses (COGS/purchase):** {float(pl.get('total_direct_expenses') or 0):,.2f}",
-        f"**Indirect Expenses:** {float(pl.get('total_indirect_expenses') or 0):,.2f}",
-        f"**Gross Profit (Income − Direct):** {float(pl.get('gross_profit') or 0):,.2f}",
-        f"**Net Profit/(Loss):** {float(pl.get('net_profit') or 0):,.2f}",
+        f"**Total Equity (before profit):** {equity_before_profit:,.2f}",
+        f"**Add: Net Profit/(Loss) (from P&L):** {net_profit:,.2f}",
+        f"**Total Equity:** {total_equity_incl:,.2f}",
+        "",
+        f"**Total Liabilities & Equity:** {total_liab + total_equity_incl:,.2f}",
     ]
+    if data.get("balanced") is True:
+        lines.append("**Balance Sheet tally ✓** — Assets = Liabilities + Equity (+ profit)")
+    elif data.get("balanced") is False:
+        lines.append(f"**Balance Sheet mismatch ⚠** — Difference: {difference:,.2f}")
+
+    # Unmapped groups: classified by balance sign inside the tool totals.
+    # Flag them explicitly instead of silently presenting them as mapped.
+    _assumed = []
+    for _bucket, _key in (("asset", "assets"), ("liability", "liabilities"),
+                          ("equity", "equity")):
+        for _e in bs.get(_key) or []:
+            if _e.get("assumed"):
+                _assumed.append(
+                    f"{_md_text_cell(_e.get('group') or '')} "
+                    f"({_bucket} by sign, {float(_e.get('balance') or 0):,.2f})")
+    if _assumed:
+        lines += ["",
+                  "⚠ **Unmapped group(s)** — included in the totals above by "
+                  "balance-sign assumption, not by a verified mapping: "
+                  + "; ".join(_assumed)
+                  + ". Please confirm the account-group mapping for these groups."]
+        if any(re.search(r"resurve|reserve", accounting.normalize_name(a)) for a in _assumed):
+            lines.append(
+                "⚠ A group resembling Reserves & Surplus (equity by nature) is "
+                "unmapped in the source and kept as recorded; it should be "
+                "re-mapped to Equity once confirmed.")
+
+    # ---- Profit & Loss (separate statement, same verified figures) ----
+    lines += ["", "## Profit & Loss", ""]
+    _other_inc_ids = {id(e) for e in (pl.get("income") or [])
+                      if re.search(r"other income|interest income|discount received",
+                                   accounting.normalize_name(e.get("group")))}
+    _revenue = [e for e in (pl.get("income") or []) if id(e) not in _other_inc_ids]
+    _other_income = [e for e in (pl.get("income") or []) if id(e) in _other_inc_ids]
+    _other_exp_ids = {id(e) for e in (pl.get("indirect_expenses") or [])
+                      if re.search(r"other expense|non.?operating",
+                                   accounting.normalize_name(e.get("group")))}
+    _indirect_operating = [e for e in (pl.get("indirect_expenses") or []) if id(e) not in _other_exp_ids]
+    _other_expenses = [e for e in (pl.get("indirect_expenses") or []) if id(e) in _other_exp_ids]
+    _rev_total = sum(float(e.get("balance") or 0) for e in _revenue)
+    _other_inc_total = sum(float(e.get("balance") or 0) for e in _other_income)
+    _direct_total = float(pl.get("total_direct_expenses") or 0)
+    _indirect_total = sum(float(e.get("balance") or 0) for e in _indirect_operating)
+    _other_exp_total = sum(float(e.get("balance") or 0) for e in _other_expenses)
+
+    _category_section("Revenue", _revenue, lines)
+    if _revenue:
+        lines.append(f"**Total Revenue:** {_rev_total:,.2f}")
+        lines.append("")
+    if _other_income:
+        _category_section("Other Income", _other_income, lines)
+        lines.append(f"**Total Other Income:** {_other_inc_total:,.2f}")
+        lines.append("")
+    if pl.get("direct_expenses"):
+        _category_section("Direct Expenses", pl.get("direct_expenses"), lines)
+        lines.append(f"**Total Direct Expenses:** {_direct_total:,.2f}")
+        lines.append(f"**Gross Profit:** {_rev_total - _direct_total:,.2f}")
+        lines.append("")
+    else:
+        lines.append("_No direct-expense (purchase/COGS) ledgers identified in "
+                     "the source expense groups; expenses below are shown as recorded._")
+        lines.append("")
+    _category_section("Indirect Expenses", _indirect_operating, lines)
+    if _indirect_operating:
+        lines.append(f"**Total Indirect Expenses:** {_indirect_total:,.2f}")
+        lines.append("")
+    if _other_income or _other_expenses:
+        _operating = (_rev_total - _direct_total) + _other_inc_total - _indirect_total
+        lines.append(f"**Operating Profit:** {_operating:,.2f}")
+        lines.append("")
+    if _other_expenses:
+        _category_section("Other Expenses", _other_expenses, lines)
+        lines.append(f"**Total Other Expenses:** {_other_exp_total:,.2f}")
+        lines.append("")
+    lines.append(f"**Net Profit/(Loss):** {net_profit:,.2f}")
+
+    # Analysis (ratios computed only from the totals above).
+    if total_assets:
+        lines += [
+            "",
+            f"**Analysis:** Liabilities fund {abs(total_liab) / abs(total_assets) * 100:.1f}% "
+            f"and Equity (incl. current-year profit/loss) funds "
+            f"{abs(total_equity_incl) / abs(total_assets) * 100:.1f}% of total assets; "
+            f"net profit/(loss) for the period is {net_profit:,.2f}.",
+        ]
+        if data.get("balanced") is False:
+            lines.append(
+                f"Difference {difference:,.2f} is shown, not forced to balance — "
+                "it is the books' own debit/credit imbalance as recorded in the dated data.")
+
     for w in data.get("warnings") or []:
         lines += ["", f"_{_md_text_cell(w)}_"]
-    lines += _undated_note_lines(tools)
+    _undated = _undated_note_lines(tools)
+    if _undated:
+        lines += [
+            "",
+            "⚠ **Undated entries excluded:** the dated Balance Sheet and "
+            "Profit & Loss above exclude undated stock entries, so Inventory "
+            "(closing stock) and stock profit/loss reflect dated records only. "
+            "Undated rows are listed below and were not assigned dates.",
+        ]
+        lines += _undated
     return "\n".join(lines)
 
 
@@ -9148,14 +9478,73 @@ async def _run_chat_completion_llm(config: CompanyConfig, messages: list[dict], 
 
         if _is_balance_sheet_intent(_latest):
             _as_of = _as_of_from_message(_latest, tools)
+            # A named account ("balance sheet of <ledger>") gets that
+            # account's classified position, not the whole company book.
+            _mentioned_bs = _ledgers_mentioned(tools, _latest)
+            if not _mentioned_bs and _needs_context_resolution(_latest, full_messages):
+                _mentioned_bs = _ledgers_from_recent_context(tools, full_messages)
+            if _mentioned_bs:
+                _bs_ledger = _mentioned_bs[0]
+                try:
+                    _tb_single = tools.trial_balance(_as_of, ledger=_bs_ledger)
+                except Exception:
+                    _tb_single = None
+                if _tb_single is not None and getattr(_tb_single, "success", False):
+                    _tb_single_data = _tb_single.to_dict().get("data") or {}
+                    _company_bs = None
+                    try:
+                        _cres = tools.balance_sheet_pnl(_as_of, group_mapping=config.group_mapping)
+                        if _cres is not None and getattr(_cres, "success", False):
+                            _company_bs = _cres.to_dict().get("data") or {}
+                    except Exception:
+                        _company_bs = None
+                    return {
+                        "answer": _render_account_balance_sheet(
+                            _tb_single_data, tools, config, config.group_mapping, _company_bs),
+                        "messages": full_messages, "charts": [], "kpis": [],
+                    }
+                if _tb_single is not None:
+                    return {
+                        "answer": f"Could not build the balance sheet position: {getattr(_tb_single, 'error', 'unknown error')}",
+                        "messages": full_messages, "charts": [], "kpis": [],
+                    }
+                # Tool unavailable/raised: fall through to the full statement.
             try:
                 bs_result = tools.balance_sheet_pnl(_as_of, group_mapping=config.group_mapping)
             except Exception:
                 bs_result = None
             if bs_result is not None and getattr(bs_result, "success", False):
+                _bs_data = bs_result.to_dict().get("data") or {}
+                _bs_charts = []
+                try:
+                    _bsb = _bs_data.get("balance_sheet") or {}
+                    _ta = float(_bsb.get("total_assets") or 0)
+                    _tl = float(_bsb.get("total_liabilities") or 0)
+                    _te = float(_bsb.get("total_equity") or 0)
+                    if _ta or _tl or _te:
+                        _bs_charts.append({
+                            "type": "bar",
+                            "title": "Assets vs Liabilities vs Equity",
+                            "labels": ["Assets", "Liabilities", "Equity"],
+                            "series": [{"name": "Rs.", "data": [_ta, _tl, _te]}],
+                        })
+                    _cat_totals: dict = {}
+                    for _e in _bsb.get("assets") or []:
+                        _c = _bs_asset_category(_e.get("group") or "")
+                        _cat_totals[_c] = _cat_totals.get(_c, 0.0) + float(_e.get("balance") or 0)
+                    _cat_items = [(k, v) for k, v in _cat_totals.items() if v > 0]
+                    if _cat_items:
+                        _bs_charts.append({
+                            "type": "bar",
+                            "title": "Asset Composition by Category",
+                            "labels": [k for k, _v in _cat_items],
+                            "series": [{"name": "Rs.", "data": [v for _k, v in _cat_items]}],
+                        })
+                except Exception:
+                    _bs_charts = []
                 return {
-                    "answer": _render_balance_sheet(bs_result.to_dict().get("data") or {}, tools),
-                    "messages": full_messages, "charts": [], "kpis": [],
+                    "answer": _render_balance_sheet(_bs_data, tools, config),
+                    "messages": full_messages, "charts": _bs_charts, "kpis": [],
                 }
             return {
                 "answer": f"Could not build the balance sheet: {getattr(bs_result, 'error', 'unknown error')}",
