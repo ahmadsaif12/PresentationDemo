@@ -2845,6 +2845,8 @@ class DataTools:
             "credit": ("SUM(LocalCrAmt)", "Credit Amount"),
             "net": ("SUM(LocalDrAmt) - SUM(LocalCrAmt)", "Net Amount"),
             "closing": ("SUM(LocalDrAmt) - SUM(LocalCrAmt)", "Closing Balance"),
+            "closing_debit": ("SUM(LocalDrAmt) - SUM(LocalCrAmt)", "Closing Debit Balance"),
+            "closing_credit": ("SUM(LocalCrAmt) - SUM(LocalDrAmt)", "Closing Credit Balance"),
         }
         expr, label = metrics.get(str(metric or "debit").lower(), metrics["debit"])
         where = ""

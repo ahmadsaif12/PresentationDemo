@@ -91,6 +91,26 @@ def test_topn_and_group_summary_intent_parsing():
         ex.close()
 
 
+def test_topn_closing_side_metrics_do_not_collapse():
+    """'closing credit balance' must rank credit balances first, not debit."""
+    _, tools, ex = _setup()
+    try:
+        assert app._topn_intent(tools, "show top 10 accounts by closing debit balance")["metric"] == "closing_debit"
+        assert app._topn_intent(tools, "show top 10 accounts by closing credit balance")["metric"] == "closing_credit"
+        assert app._topn_intent(tools, "show top 10 accounts by outstanding balance")["metric"] == "closing"
+
+        res_cr = tools.top_accounts(10, "closing_credit")
+        assert res_cr.success, res_cr.error
+        assert res_cr.data["rows"][0]["gldesc"] == "Gamma Suppliers"
+        assert res_cr.data["rows"][0]["metric_value"] == 80.0
+
+        res_dr = tools.top_accounts(10, "closing_debit")
+        assert res_dr.success, res_dr.error
+        assert res_dr.data["rows"][0]["gldesc"] == "Exp One"
+    finally:
+        ex.close()
+
+
 @pytest.mark.asyncio
 async def test_top10_tabular_form(monkeypatch):
     cfg, tools, ex = _setup()
