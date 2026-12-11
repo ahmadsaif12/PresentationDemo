@@ -1450,3 +1450,50 @@ async def test_sr_sort_followup_lowest_to_highest(monkeypatch):
         assert ans.index("OldProd") < ans.index("Fan A") or ans.index("Lamp C") < ans.index("Fan A")
     finally:
         ex.close()
+
+
+@pytest.mark.asyncio
+async def test_sr_null_value_dataset_reports_unavailable_not_zero(monkeypatch):
+    """Sales API rows with Value=NULL for every record: amounts are
+    unavailable (never Rs. 0.00), quantities/records still shown, and a
+    named group/product absent from the dataset is reported as not found
+    instead of answering with whole-dataset totals."""
+    rows = [
+        _sr_row("Shrawan", "17/07/2026", "01/04/2083", "Fan A", "Orient Fans", 6.0, None),
+        _sr_row("Shrawan", "18/07/2026", "02/04/2083", "Switch B", "Anchor Switches", 1.0, None),
+    ]
+    recs = normalize_records(rows)
+    profile = profile_records(recs)
+    ex = SQLiteExecutor(":memory:")
+    conn = ex.connect(read_only=False)
+    create_sqlite_table(conn, recs, profile)
+    insert_records(conn, recs, profile)
+    ex.connect(read_only=True)
+    cfg = CompanyConfig(
+        id="sr_null_value", name="SR Null", data_profile=profile,
+        schema_info=build_schema_description(profile, {}, {}),
+    )
+    tools = DataTools(ex, cfg.app.model_dump(), {})
+    try:
+        _sr_no_llm(monkeypatch, cfg, tools)
+
+        r = await app.run_chat_completion(cfg, [
+            {"role": "user",
+             "content": "Show the total sales quantity and sales value for the complete dataset."}], "s")
+        assert "error" not in r
+        assert "Sales value unavailable" in r["answer"]
+        assert "7 — Total sales quantity" in r["answer"]
+        assert "Rs. 0.00 — Total sales value" not in r["answer"]
+
+        r2 = await app.run_chat_completion(cfg, [
+            {"role": "user", "content": "Find total sales for DASANA FABRICS."}], "s")
+        assert "error" not in r2
+        assert "No sales records found for **DASANA FABRICS**" in r2["answer"]
+
+        r3 = await app.run_chat_completion(cfg, [
+            {"role": "user", "content": "Show sales for 17/07/2026."}], "s")
+        assert "error" not in r3
+        assert "Sales value unavailable" in r3["answer"]
+        assert "6 qty" in r3["answer"]
+    finally:
+        ex.close()

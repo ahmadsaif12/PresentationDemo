@@ -2143,6 +2143,12 @@ RULES:
   (case-insensitive equality, e.g. Pdesc = 'Pokhara inside'); only when no
   exact row exists, fall back to LIKE '%...%' and say the match is partial.
   Never use LIKE '%Pokhara%' when the full name 'Pokhara inside' exists.
+  NULL AMOUNTS: if `Value` is NULL for all/most rows in scope, sales value
+  is UNAVAILABLE — say so explicitly (with the record count checked); never
+  present NULL sums (no rows matched, or COALESCE(SUM(Value),0)) as
+  "Rs. 0.00 sales", and never rank by value when every Value is NULL.
+  A named product/group with no matching row must be reported as not
+  found in this dataset, never answered with whole-dataset totals.
 - This dataset has NO party/ledger column: `Pdesc` is a product, never a
   customer/supplier. If the user asks for a party/ledger (e.g. "sales of
   A.B.N.Enterprises"), do NOT answer "no records": say this API does not
@@ -7355,14 +7361,19 @@ def _sr_group_match(tools: "DataTools", latest: str) -> Optional[str]:
 def _sr_summary(tools: "DataTools", where: str) -> dict:
     # Decimal-safe money math: aggregate integer paise in SQL, convert once.
     res = tools.run_sql(
-        "SELECT COUNT(*) AS rows_count, "
+        "SELECT COUNT(*) AS rows_count, COUNT(Value) AS value_rows, "
         "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise, "
         f"COALESCE(SUM(Qty),0) AS qty, COUNT(DISTINCT Date) AS days FROM data WHERE {where}"
     )
     row = (res.data or [{}])[0] if getattr(res, "success", False) and res.data else {}
+    _value_rows = int(row.get("value_rows") or 0)
     return {
         "rows": int(row.get("rows_count") or 0),
         "value": _r2(int(row.get("value_paise") or 0) / 100),
+        # Value present in the API at all? (Some sales APIs return Value=NULL
+        # for every row — that means unavailable, never a genuine Rs. 0.00.)
+        "value_rows": _value_rows,
+        "value_available": _value_rows > 0,
         "qty": float(row.get("qty") or 0),
         "days": int(row.get("days") or 0),
     }
@@ -7701,6 +7712,7 @@ def _sales_register_route(tools: "DataTools", config: CompanyConfig,
                   else "csv" if re.search(r"\bcsv\b", low) else "xlsx")
         _qr_e = tools.run_sql(
             "SELECT Month_Name, substr(Vmiti, 7, 4) AS yr, COUNT(*) AS rows_count, "
+            "COUNT(Value) AS value_rows, "
             "COALESCE(SUM(Qty),0) AS qty, "
             "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise, "
             "COUNT(DISTINCT Date) AS days FROM data GROUP BY Month_Name, yr"
@@ -7718,7 +7730,8 @@ def _sales_register_route(tools: "DataTools", config: CompanyConfig,
                     "Month": f"{_canon_e} {_yr_e}".strip(),
                     "Records": int(_r.get("rows_count") or 0),
                     "Quantity": float(_r.get("qty") or 0),
-                    "Sales Amount (Rs.)": int(_r.get("value_paise") or 0) / 100,
+                    "Sales Amount (Rs.)": (int(_r.get("value_paise") or 0) / 100
+                                           if int(_r.get("value_rows") or 0) > 0 else None),
                     "Sales Days": int(_r.get("days") or 0),
                 })
         if _erows2:
@@ -7777,14 +7790,48 @@ def _sales_register_route(tools: "DataTools", config: CompanyConfig,
             _where_ov = f"Grpdesc = '{str(group).replace(chr(39), chr(39) * 2)}'" if group else "1=1"
             _ov = _sr_summary(tools, _where_ov)
             _ov_title = "**Overall sales summary:**" if "summary" in low else "**Total sales (complete dataset):**"
+        # Named entity ("total sales for DASANA FABRICS"): never answer with
+        # whole-dataset totals when the named group/product is absent.
+        _named_for_m = re.search(
+            r"total sales for\s+(.+?)(?:\s+in\s+(?:the\s+)?(?:financial year|fy)\b|\.|$)",
+            latest or "", re.IGNORECASE)
+        if _named_for_m and not group:
+            _named_for = _named_for_m.group(1).strip(" .")
+            _named_low = _named_for.lower()
+            if any(_p in _named_low for _p in (
+                    "financial year", "complete dataset", "all records", "the dataset")):
+                _named_for = ""
+            if _named_for:
+                _esc_named = _named_for.replace(chr(39), chr(39) * 2)
+                _nq = tools.run_sql(
+                    f"SELECT COUNT(*) AS n FROM data WHERE Grpdesc = '{_esc_named}' OR Pdesc = '{_esc_named}'")
+                _nfound = int(((_nq.data or [{}])[0] if getattr(_nq, "success", False) and _nq.data else {}).get("n") or 0)
+                if _nfound == 0:
+                    _all_rows = _sr_summary(tools, "1=1")["rows"]
+                    return _done(
+                        f"No sales records found for **{_md_text_cell(_named_for)}** "
+                        f"in this dataset ({_all_rows:,} sales records checked).")
+                _pq = tools.run_sql(
+                    f"SELECT COUNT(*) AS n FROM data WHERE Pdesc = '{_esc_named}'")
+                if int(((_pq.data or [{}])[0] if getattr(_pq, "success", False) and _pq.data else {}).get("n") or 0) > 0:
+                    _where_ov = f"Pdesc = '{_esc_named}'" + (f" AND {_where_ov}" if _where_ov else "")
+                    _ov = _sr_summary(tools, _where_ov)
+                    if "financial year" not in low:
+                        _ov_title = f"**Total sales for {_md_text_cell(_named_for)}:**"
         _avg_rec = (_ov["value"] / _ov["rows"]) if _ov["rows"] else 0.0
+        _value_line = (
+            f"Rs. {_ov['value']:,.2f} — Total sales value (NPR)" if _ov["value_available"]
+            else f"Sales value unavailable — Value is null for all {_ov['rows']:,} records in this scope")
+        _avg_line = (
+            f"Rs. {_avg_rec:,.2f} — Average sales amount per record" if _ov["value_available"]
+            else "Average sales amount unavailable — Value is null in this scope")
         _olines = [
             _ov_title, "",
-            f"Rs. {_ov['value']:,.2f} — Total sales value (NPR)",
+            _value_line,
             f"{_sr_fmt_qty(_ov['qty'])} — Total sales quantity",
             f"{_ov['rows']:,} — Sales records",
             f"{_ov['days']} — Sales days",
-            f"Rs. {_avg_rec:,.2f} — Average sales amount per record",
+            _avg_line,
         ]
         if _complete and "Month_Name" in cols:
             _tqr = tools.run_sql(
@@ -7806,9 +7853,10 @@ def _sales_register_route(tools: "DataTools", config: CompanyConfig,
                             "| Month | Records | Quantity | Sales Value (Rs.) | Days |",
                             "| --- | ---: | ---: | ---: | ---: |"]
                 for _canon_t, _yr_t, _r in _trows:
+                    _vcell_t = f"{int(_r.get('value_paise') or 0) / 100:,.2f}" if _ov["value_available"] else "—"
                     _olines.append(
                         f"| {_md_text_cell(f'{_canon_t} {_yr_t}'.strip())} | {int(_r.get('rows_count') or 0):,} | "
-                        f"{_sr_fmt_qty(float(_r.get('qty') or 0))} | {int(_r.get('value_paise') or 0) / 100:,.2f} | "
+                        f"{_sr_fmt_qty(float(_r.get('qty') or 0))} | {_vcell_t} | "
                         f"{int(_r.get('days') or 0)} |"
                     )
                 _pres_t = tools.run_sql(
@@ -7816,13 +7864,13 @@ def _sales_register_route(tools: "DataTools", config: CompanyConfig,
                     f"FROM data WHERE {_where_ov} GROUP BY Pdesc ORDER BY value_paise DESC LIMIT 5"
                 )
                 _tprow = (_pres_t.data or []) if getattr(_pres_t, "success", False) else []
-                if _tprow:
+                if _tprow and _ov["value_available"]:
                     _olines += ["", "**Top 5 products:**", "",
                                 "| Product | Sales Value (Rs.) |",
                                 "| --- | ---: |"]
                     for _r in _tprow:
                         _olines.append(f"| {_md_text_cell(_r.get('Pdesc') or '')} | {int(_r.get('value_paise') or 0) / 100:,.2f} |")
-        if _complete and "Grpdesc" in cols:
+        if _complete and "Grpdesc" in cols and _ov["value_available"]:
             _cat_q = tools.run_sql(
                 "SELECT COALESCE(NULLIF(Grpdesc, ''), '(No category)') AS grp, "
                 "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise "
@@ -7837,7 +7885,7 @@ def _sales_register_route(tools: "DataTools", config: CompanyConfig,
                     _pv = int(_r.get("value_paise") or 0)
                     _pshare = (_pv / (_ov["value"] * 100) * 100) if _ov["value"] else 0.0
                     _olines.append(f"| {_md_text_cell(_r.get('grp') or '(No category)')} | Rs. {_pv / 100:,.2f} | {_pshare:.2f}% |")
-        if _complete and "Grpdesc" in cols:
+        if _complete and "Grpdesc" in cols and _ov["value_available"]:
             _cat_q = tools.run_sql(
                 "SELECT COALESCE(NULLIF(Grpdesc, ''), '(No category)') AS grp, "
                 "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise "
@@ -7933,9 +7981,13 @@ def _sales_register_route(tools: "DataTools", config: CompanyConfig,
     _date_lits = re.findall(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b", latest or "")
     _date_norm = [f"{int(a):02d}/{int(b):02d}/{y}" for a, b, y in _date_lits]
     _dsort = lambda d: d[6:] + d[3:5] + d[:2]  # noqa: E731 dd/mm/yyyy -> yyyymmdd
+    # BS years are 2070-2100: a dd/mm/2083 date is a Vmiti (BS) date, never
+    # an AD Date — filtering it against the AD column would return 0 rows.
+    _dates_are_bs = bool(_date_norm) and all(2070 <= int(_d[6:]) <= 2100 for _d in _date_norm)
+    _date_col = "Vmiti" if _dates_are_bs else "Date"
     if len(_date_norm) >= 2 and re.search(r"\b(between|from|range)\b", low) and "compare" not in low:
         _d1, _d2 = sorted(_date_norm, key=_dsort)[:2]
-        _where_r = (f"(substr(Date,7,4) || substr(Date,4,2) || substr(Date,1,2)) "
+        _where_r = (f"(substr({_date_col},7,4) || substr({_date_col},4,2) || substr({_date_col},1,2)) "
                     f"BETWEEN '{_dsort(_d1)}' AND '{_dsort(_d2)}'")
         if group:
             _where_r += f" AND Grpdesc = '{esc(group)}'"
@@ -7953,9 +8005,12 @@ def _sales_register_route(tools: "DataTools", config: CompanyConfig,
                                           (0, str(_r.get("Month_Name") or "")))[1]
                 _rrows_r.append((_canon_r, str(_r.get("yr") or ""), _r))
             _rrows_r.sort(key=lambda t: (t[1], _sr_month_index(t[0])))
+        _rvalue_line = (
+            f"Rs. {_rtot['value']:,.2f} — Total sales value (NPR)" if _rtot["value_available"]
+            else f"Sales value unavailable — Value is null for all {_rtot['rows']:,} records in this range")
         _rlines = [
             f"**Sales for {_d1} to {_d2}:**", "",
-            f"Rs. {_rtot['value']:,.2f} — Total sales value (NPR)",
+            _rvalue_line,
             f"{_sr_fmt_qty(_rtot['qty'])} — Total quantity",
             f"{_rtot['rows']:,} — Transaction rows",
             f"{_rtot['days']} — Sales days", "",
@@ -7963,9 +8018,10 @@ def _sales_register_route(tools: "DataTools", config: CompanyConfig,
             "| --- | ---: | ---: | ---: | ---: |",
         ]
         for _canon_r, _yr_r, _r in _rrows_r:
+            _vcell_r = f"{int(_r.get('value_paise') or 0) / 100:,.2f}" if _rtot["value_available"] else "—"
             _rlines.append(
                 f"| {_md_text_cell(_lab(_canon_r, _yr_r))} | {int(_r.get('rows_count') or 0):,} | "
-                f"{_sr_fmt_qty(float(_r.get('qty') or 0))} | {int(_r.get('value_paise') or 0) / 100:,.2f} | "
+                f"{_sr_fmt_qty(float(_r.get('qty') or 0))} | {_vcell_r} | "
                 f"{int(_r.get('days') or 0)} |"
             )
         _rlines.append(f"_Date range {_d1} to {_d2} · Group: {group or 'all'}._")
@@ -7973,21 +8029,28 @@ def _sales_register_route(tools: "DataTools", config: CompanyConfig,
     if len(_date_norm) >= 2 and "compare" in low:
         _dsum = []
         for _dlit in _date_norm[:2]:
-            _dw = f"Date = '{_dlit}'" + (f" AND Grpdesc = '{esc(group)}'" if group else "")
+            _dw = f"{_date_col} = '{_dlit}'" + (f" AND Grpdesc = '{esc(group)}'" if group else "")
             _dsum.append((_dlit, _sr_summary(tools, _dw)))
         (_dl1, _ds1), (_dl2, _ds2) = _dsum[0], _dsum[1]
+        _both_avail = _ds1["value_available"] and _ds2["value_available"]
+        _v1 = f"{_ds1['value']:,.2f}" if _ds1["value_available"] else "—"
+        _v2 = f"{_ds2['value']:,.2f}" if _ds2["value_available"] else "—"
+        _vdiff = f"{_r2(_ds2['value'] - _ds1['value']):,.2f}" if _both_avail else "—"
+        _vpct = _sr_pct_label(_ds1['value'], _ds2['value']) if _both_avail else "—"
         _dlines = [
             f"**Daily sales comparison — {_dl1} vs {_dl2}:**", "",
             "| Date | Records | Quantity | Sales Value (Rs.) |",
             "| --- | ---: | ---: | ---: |",
-            f"| {_dl1} | {_ds1['rows']:,} | {_sr_fmt_qty(_ds1['qty'])} | {_ds1['value']:,.2f} |",
-            f"| {_dl2} | {_ds2['rows']:,} | {_sr_fmt_qty(_ds2['qty'])} | {_ds2['value']:,.2f} |",
+            f"| {_dl1} | {_ds1['rows']:,} | {_sr_fmt_qty(_ds1['qty'])} | {_v1} |",
+            f"| {_dl2} | {_ds2['rows']:,} | {_sr_fmt_qty(_ds2['qty'])} | {_v2} |",
             f"| **Difference ({_dl2} − {_dl1})** | {_ds2['rows'] - _ds1['rows']:+,} | "
-            f"{_sr_fmt_qty(_ds2['qty'] - _ds1['qty'])} | {_r2(_ds2['value'] - _ds1['value']):,.2f} |",
-            f"| **Percentage Difference ({_dl2} vs {_dl1})** | — | — | {_sr_pct_label(_ds1['value'], _ds2['value'])} |",
+            f"{_sr_fmt_qty(_ds2['qty'] - _ds1['qty'])} | {_vdiff} |",
+            f"| **Percentage Difference ({_dl2} vs {_dl1})** | — | — | {_vpct} |",
         ]
-        return _done("\n".join(_dlines), _chart([_dl1, _dl2], [_ds1["value"], _ds2["value"]],
-                                               f"Daily Sales — {_dl1} vs {_dl2}"))
+        if _both_avail:
+            return _done("\n".join(_dlines), _chart([_dl1, _dl2], [_ds1["value"], _ds2["value"]],
+                                                   f"Daily Sales — {_dl1} vs {_dl2}"))
+        return _done("\n".join(_dlines))
     if re.search(r"\b(highest|lowest|maximum|minimum|best|worst)\b", low) \
             and re.search(r"\b(date|day|dates|days)\b", low) and "sales" in low:
         _asc_d = bool(re.search(r"\b(lowest|minimum|worst)\b", low))
@@ -8081,26 +8144,33 @@ def _sales_register_route(tools: "DataTools", config: CompanyConfig,
             return _done("\n".join(_zlines))
     if _date_norm and not re.search(r"\b(top|bottom|highest|lowest)\b", low):
         _dlit = _date_norm[0]
-        _dw = f"Date = '{_dlit}'" + (f" AND Grpdesc = '{esc(group)}'" if group else "")
+        _dw = f"{_date_col} = '{_dlit}'" + (f" AND Grpdesc = '{esc(group)}'" if group else "")
         _dtot = _sr_summary(tools, _dw)
         _code_s = "MIN(Pshortname) AS code, " if "Pshortname" in cols else "'—' AS code, "
         _dres = tools.run_sql(
             f"SELECT {_code_s}Pdesc AS prod, COALESCE(SUM(Qty),0) AS qty, "
+            "COUNT(Value) AS value_rows, "
             "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise, "
             f"COUNT(*) AS rows_count FROM data WHERE {_dw} GROUP BY Pdesc ORDER BY value_paise DESC"
         )
         _drows = (_dres.data or []) if getattr(_dres, "success", False) else []
         if not _drows:
             return _done(f"There are no sales records on {_dlit} in this dataset.")
+        _dvalue_txt = (
+            f"Rs. {_dtot['value']:,.2f}" if _dtot["value_available"]
+            else "Sales value unavailable (Value null in API)")
         _dlines = [
-            f"**Sales on {_dlit}:** Rs. {_dtot['value']:,.2f} · {_sr_fmt_qty(_dtot['qty'])} qty · {_dtot['rows']:,} records", "",
+            f"**Sales on {_dlit}:** {_dvalue_txt} · {_sr_fmt_qty(_dtot['qty'])} qty · {_dtot['rows']:,} records", "",
             "| Product Code | Product Name | Quantity Sold | Sales Amount (Rs.) |",
             "| --- | --- | ---: | ---: |",
         ]
         for _r in _drows:
+            _amt_cell = (
+                f"Rs. {int(_r.get('value_paise') or 0) / 100:,.2f}"
+                if int(_r.get("value_rows") or 0) > 0 else "—")
             _dlines.append(
                 f"| {_md_text_cell(_r.get('code') or '—')} | {_md_text_cell(_r.get('prod') or '')} | "
-                f"{_sr_fmt_qty(float(_r.get('qty') or 0))} | Rs. {int(_r.get('value_paise') or 0) / 100:,.2f} |"
+                f"{_sr_fmt_qty(float(_r.get('qty') or 0))} | {_amt_cell} |"
             )
         return _done("\n".join(_dlines))
 
@@ -8112,7 +8182,7 @@ def _sales_register_route(tools: "DataTools", config: CompanyConfig,
         _where = _sr_month_where(_canon, _yr, group) if _canon else (
             f"Grpdesc = '{esc(group)}'" if group else "1=1")
         _res = tools.run_sql(
-            "SELECT Date, COUNT(*) AS rows_count, COALESCE(SUM(Qty),0) AS qty, "
+            "SELECT Date, COUNT(*) AS rows_count, COUNT(Value) AS value_rows, COALESCE(SUM(Qty),0) AS qty, "
             "COALESCE(SUM(CAST(ROUND(Value*100) AS INTEGER)),0) AS value_paise "
             f"FROM data WHERE {_where} GROUP BY Date "
             "ORDER BY substr(Date,7,4) || substr(Date,4,2) || substr(Date,1,2)"
@@ -8125,16 +8195,26 @@ def _sales_register_route(tools: "DataTools", config: CompanyConfig,
                   "| --- | ---: | ---: | ---: |"]
         _labs, _vals = [], []
         _trows = _tqty = _tpaise = 0
+        _tvalue_rows = 0
         for _r in _dro:
             _paise = int(_r.get("value_paise") or 0)
+            _vr = int(_r.get("value_rows") or 0)
+            _tvalue_rows += _vr
             _trows += int(_r.get("rows_count") or 0); _tqty += float(_r.get("qty") or 0); _tpaise += _paise
             _labs.append(str(_r.get("Date") or "")); _vals.append(_paise / 100)
+            _amt_cell = f"{_paise / 100:,.2f}" if _vr > 0 else "—"
             _lines.append(f"| {_md_text_cell(_r.get('Date') or '')} | {int(_r.get('rows_count') or 0):,} | "
-                          f"{_sr_fmt_qty(float(_r.get('qty') or 0))} | {_paise / 100:,.2f} |")
-        _lines.append(f"| **Total** | **{_trows:,}** | **{_sr_fmt_qty(_tqty)}** | **{_tpaise / 100:,.2f}** |")
+                          f"{_sr_fmt_qty(float(_r.get('qty') or 0))} | {_amt_cell} |")
+        _ttotal_val = f"{_tpaise / 100:,.2f}" if _tvalue_rows > 0 else "—"
+        _lines.append(f"| **Total** | **{_trows:,}** | **{_sr_fmt_qty(_tqty)}** | **{_ttotal_val}** |")
+        if _tvalue_rows == 0:
+            _lines.append("_Sales Value is null for all records in this scope — amounts unavailable above; "
+                          "quantity and record counts are actual._")
         _lines.append(f"_Filters: {'Month_Name = ' + str(_canon) + ', Vmiti year ' + str(_yr or 'all') if _canon else 'all months in data'} · "
                       f"Group: {group or 'all'} · total calculated from the daily rows above._")
-        return _done("\n".join(_lines), _chart(_labs, _vals, f"Daily Sales — {_dlab}"))
+        if _tvalue_rows > 0:
+            return _done("\n".join(_lines), _chart(_labs, _vals, f"Daily Sales — {_dlab}"))
+        return _done("\n".join(_lines))
 
     # Category-level Pareto: categories contributing X% of sales (grouped
     # by Grpdesc, never by product).
@@ -8163,8 +8243,12 @@ def _sales_register_route(tools: "DataTools", config: CompanyConfig,
                     _agg_c[str(_r.get("grp") or "(No category)")] = int(_r.get("value_paise") or 0)
             _cscope = "all months in data"
         _ctot_c = sum(_agg_c.values())
-        if not _agg_c or not _ctot_c:
+        if not _agg_c:
             return _done("No sales records found in this dataset.")
+        if not _ctot_c:
+            return _done(
+                f"Sales records exist for {_cscope} ({len(_agg_c)} categor{'y' if len(_agg_c) == 1 else 'ies'}), "
+                "but Value is null for all of them — category contribution by sales value is unavailable.")
         _cranked = sorted(_agg_c.items(), key=lambda kv: -kv[1])
         _clines = [
             f"**Category Pareto — categories contributing {_cthr_lab}% of sales ({_cscope}):**", "",
@@ -8219,8 +8303,12 @@ def _sales_register_route(tools: "DataTools", config: CompanyConfig,
                     _agg_c[str(_r.get("grp") or "(No category)")] = int(_r.get("value_paise") or 0)
             _cscope = "all months in data"
         _ctot_c = sum(_agg_c.values())
-        if not _agg_c or not _ctot_c:
+        if not _agg_c:
             return _done("No sales records found in this dataset.")
+        if not _ctot_c:
+            return _done(
+                f"Sales records exist for {_cscope} ({len(_agg_c)} categor{'y' if len(_agg_c) == 1 else 'ies'}), "
+                "but Value is null for all of them — category contribution by sales value is unavailable.")
         _cranked = sorted(_agg_c.items(), key=lambda kv: -kv[1])
         _clines = [
             f"**Category Pareto — categories contributing {_cthr_lab}% of sales ({_cscope}):**", "",
@@ -8271,8 +8359,14 @@ def _sales_register_route(tools: "DataTools", config: CompanyConfig,
             )
             _prows2 = (_pres2.data or []) if getattr(_pres2, "success", False) else []
             _ptot2 = sum(int(r.get("value_paise") or 0) for r in _prows2)
-            if not _prows2 or not _ptot2:
+            if not _prows2:
                 _segs.append(f"**Pareto — {_plab2}:**\n\nNo product sales records found for {_plab2}.")
+                continue
+            if not _ptot2:
+                _segs.append(
+                    f"**Pareto — {_plab2}:**\n\nSales records exist for {_plab2} "
+                    f"({len(_prows2)} products) but Value is null for all of them — "
+                    "ranking by sales value is unavailable.")
                 continue
             _slines = [
                 f"**Pareto — {_plab2} (products contributing {_thr2_lab}% of revenue):**", "",
@@ -8342,8 +8436,13 @@ def _sales_register_route(tools: "DataTools", config: CompanyConfig,
         )
         _prows = (_pres.data or []) if getattr(_pres, "success", False) else []
         _ptotal = sum(int(r.get("value_paise") or 0) for r in _prows)
-        if not _prows or not _ptotal:
+        if not _prows:
             return _done(f"No product sales records found for {_plab} in this dataset.")
+        if not _ptotal:
+            _nrows_p = sum(int(r.get("rows_count") or 0) for r in _prows)
+            return _done(
+                f"Sales records exist for {_plab} ({_nrows_p} rows, {len(_prows)} products), "
+                "but Value is null for all of them — ranking by sales value is unavailable.")
         _lines = [
             f"**Pareto analysis — products contributing {_thr_lab}% of sales revenue ({_plab}):**", "",
             "| Rank | Product Code | Product Name | Sales Amount (Rs.) | Individual Contribution (%) | Cumulative Contribution (%) |",
@@ -9520,6 +9619,10 @@ def _sales_register_route(tools: "DataTools", config: CompanyConfig,
                     _d[str(_r.get("grp") or "(No category)")] = int(_r.get("value_paise") or 0)
             _month_data.append((_canon, _yr, _d, sum(_d.values())))
         if not any(_md[3] for _md in _month_data):
+            if any(_md[2] for _md in _month_data):
+                return _done(
+                    "Sales records exist in this dataset but Value is null for all of them — "
+                    "contribution by sales value is unavailable (rank by quantity instead).")
             return _done("No sales records found in this dataset.")
         # Categories sorted by sales desc in the FIRST month (then by
         # overall total); per-month detail tables likewise desc-sorted.
@@ -10284,32 +10387,57 @@ def _sales_register_route(tools: "DataTools", config: CompanyConfig,
             low,
         ))
     if _trend_hit and not months and "Month_Name" in cols:
-        _tqr = tools.run_sql(
-            "SELECT DISTINCT Month_Name, substr(Vmiti, 7, 4) AS yr FROM data "
-            "WHERE Vmiti IS NOT NULL AND Vmiti != ''"
-        )
-        _tcombos = []
-        if getattr(_tqr, "success", False):
-            _tseen = set()
-            for _r in _tqr.data or []:
-                _canon_t = _BS_MONTHS.get(str(_r.get("Month_Name") or "").lower(),
-                                          (0, str(_r.get("Month_Name") or "")))[1]
-                _k = (_canon_t, str(_r.get("yr") or ""))
-                if _k[0] and _k not in _tseen:
-                    _tseen.add(_k); _tcombos.append(_k)
-            _tcombos.sort(key=lambda t: (t[1], _sr_month_index(t[0])))
-        if "financial year" in low and _tcombos:
-            _ly_t, _lmi_t = _tcombos[-1][1], _sr_month_index(_tcombos[-1][0])
-            _fy_t = (int(_ly_t) if _lmi_t >= 4 else int(_ly_t) - 1) if str(_ly_t).isdigit() else None
-            if _fy_t is not None:
-                _tcombos = [t for t in _tcombos
-                            if (int(t[1]) == _fy_t and _sr_month_index(t[0]) >= 4)
-                            or (int(t[1]) == _fy_t + 1 and _sr_month_index(t[0]) <= 3)] \
-                    if all(str(t[1]).isdigit() for t in _tcombos) else _tcombos
+        # Gregorian ask -> group by AD (Date) months; otherwise BS months.
+        _en_trend = bool(re.search(r"gregorian|english", low))
         _titems = []
-        for _canon_t, _yr_t in _tcombos:
-            _s_t = _sr_summary(tools, _sr_month_where(_canon_t, _yr_t, group))
-            _titems.append((_canon_t, _yr_t, _s_t))
+        if _en_trend:
+            _en_names = ("January", "February", "March", "April", "May", "June",
+                         "July", "August", "September", "October", "November", "December")
+            _eqr = tools.run_sql(
+                "SELECT DISTINCT substr(Date,7,4) AS yr, substr(Date,4,2) AS mi FROM data "
+                "WHERE Date IS NOT NULL AND Date != ''"
+            )
+            _ecombos = []
+            if getattr(_eqr, "success", False):
+                for _r in _eqr.data or []:
+                    _yr_e = str(_r.get("yr") or "")
+                    try:
+                        _mi_e = int(str(_r.get("mi") or "0"))
+                    except ValueError:
+                        continue
+                    if _yr_e.isdigit() and 1 <= _mi_e <= 12:
+                        _ecombos.append((_yr_e, _mi_e))
+            _ecombos.sort()
+            for _yr_e, _mi_e in _ecombos:
+                _where_e = (f"substr(Date,7,4) = '{_yr_e}' AND substr(Date,4,2) = '{_mi_e:02d}'"
+                            + (f" AND Grpdesc = '{esc(group)}'" if group else ""))
+                _titems.append((_en_names[_mi_e - 1], _yr_e, _sr_summary(tools, _where_e)))
+        else:
+            _tqr = tools.run_sql(
+                "SELECT DISTINCT Month_Name, substr(Vmiti, 7, 4) AS yr FROM data "
+                "WHERE Vmiti IS NOT NULL AND Vmiti != ''"
+            )
+            _tcombos = []
+            if getattr(_tqr, "success", False):
+                _tseen = set()
+                for _r in _tqr.data or []:
+                    _canon_t = _BS_MONTHS.get(str(_r.get("Month_Name") or "").lower(),
+                                              (0, str(_r.get("Month_Name") or "")))[1]
+                    _k = (_canon_t, str(_r.get("yr") or ""))
+                    if _k[0] and _k not in _tseen:
+                        _tseen.add(_k); _tcombos.append(_k)
+                _tcombos.sort(key=lambda t: (t[1], _sr_month_index(t[0])))
+            if "financial year" in low and _tcombos:
+                _ly_t, _lmi_t = _tcombos[-1][1], _sr_month_index(_tcombos[-1][0])
+                _fy_t = (int(_ly_t) if _lmi_t >= 4 else int(_ly_t) - 1) if str(_ly_t).isdigit() else None
+                if _fy_t is not None:
+                    _tcombos = [t for t in _tcombos
+                                if (int(t[1]) == _fy_t and _sr_month_index(t[0]) >= 4)
+                                or (int(t[1]) == _fy_t + 1 and _sr_month_index(t[0]) <= 3)] \
+                        if all(str(t[1]).isdigit() for t in _tcombos) else _tcombos
+            for _canon_t, _yr_t in _tcombos:
+                _s_t = _sr_summary(tools, _sr_month_where(_canon_t, _yr_t, group))
+                _titems.append((_canon_t, _yr_t, _s_t))
         if not _titems:
             return _done("No sales records found in this dataset.")
         _divergence = bool(re.search(
@@ -10371,7 +10499,8 @@ def _sales_register_route(tools: "DataTools", config: CompanyConfig,
         if _gmom_sentence:
             _tlines.append(_gmom_sentence)
             _tlines.append("")
-        if _extreme:
+        _any_value_t = any(_s["value_available"] for _c, _y, _s in _titems)
+        if _extreme and _any_value_t:
             _hi = max(_titems, key=lambda t: t[2]["value"])
             _lo = min(_titems, key=lambda t: t[2]["value"])
             _tlines.append(f"- Highest: {_lab(_hi[0], _hi[1])} — Rs. {_hi[2]['value']:,.2f}.")
@@ -10396,7 +10525,7 @@ def _sales_register_route(tools: "DataTools", config: CompanyConfig,
             _cells_t = [
                 _md_text_cell(_lab(_canon_t, _yr_t)),
                 f"{_s_t['rows']:,}", _sr_fmt_qty(_s_t["qty"]),
-                f"{_s_t['value']:,.2f}", str(_s_t["days"]),
+                f"{_s_t['value']:,.2f}" if _s_t["value_available"] else "—", str(_s_t["days"]),
             ]
             if _growth:
                 if _i == 0:
@@ -10406,14 +10535,17 @@ def _sales_register_route(tools: "DataTools", config: CompanyConfig,
                 if _show_qty_growth:
                     _cells_t.append("—" if _i == 0 else _sr_pct_label(_titems[_i - 1][2]["qty"], _s_t["qty"]))
             _tlines.append("| " + " | ".join(_cells_t) + " |")
-        _ttot_cells = [f"**{_trows_t:,}**", f"**{_sr_fmt_qty(_tqty_t)}**", f"**{_tval_t:,.2f}**", ""]
+        _ttot_cells = [f"**{_trows_t:,}**", f"**{_sr_fmt_qty(_tqty_t)}**",
+                       f"**{_tval_t:,.2f}**" if _any_value_t else "**—**", ""]
         if _growth:
             _ttot_cells.append("—")
             if _show_qty_growth:
                 _ttot_cells.append("—")
         _tlines.append("| **Total** | " + " | ".join(_ttot_cells) + " |")
         _tlines.append(f"_Group: {group or 'all'} · chronological order · MoM vs previous month in data._")
-        return _done("\n".join(_tlines), _chart(_tlabs, _tvals, "Monthly Sales Revenue"))
+        if _any_value_t:
+            return _done("\n".join(_tlines), _chart(_tlabs, _tvals, "Monthly Sales Revenue"))
+        return _done("\n".join(_tlines))
 
     # Top-N sales months (grouped by BS month + year in the data).
     _topm = re.search(r"\btop\s+(\d{1,3})\b", low)
