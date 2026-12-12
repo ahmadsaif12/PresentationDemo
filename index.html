@@ -86,42 +86,104 @@
             padding: 24px;
         }
 
+        /* Front page only (Login keeps its simple flat background). */
+        #screenSettings {
+            background-image: linear-gradient(160deg, color-mix(in srgb, var(--accent) 14%, transparent), transparent 55%),
+                linear-gradient(340deg, color-mix(in srgb, var(--accent) 8%, transparent), transparent 50%);
+        }
+
+        [data-theme="light"] #screenSettings {
+            background-image: linear-gradient(160deg, rgba(59, 130, 246, 0.12), transparent 55%),
+                linear-gradient(340deg, rgba(59, 130, 246, 0.07), transparent 50%);
+        }
+
         .settings-container {
             width: 100%;
             max-width: 720px;
             background: var(--bg-card);
             border: 1px solid var(--border);
-            border-radius: var(--radius);
-            box-shadow: var(--shadow);
+            border-radius: 16px;
+            box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35), var(--shadow-sm);
             overflow: hidden;
         }
 
+        #screenSettings .settings-container {
+            max-height: calc(100vh - 48px);
+            display: flex;
+            flex-direction: column;
+        }
+
         .settings-header {
-            padding: 24px;
+            padding: 22px 24px;
             border-bottom: 1px solid var(--border);
             display: flex;
             align-items: center;
-            gap: 12px;
+            gap: 14px;
+            background: linear-gradient(120deg, var(--accent-light), transparent 55%);
         }
+
+        .settings-icon {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            padding: 10px;
+            border-radius: 12px;
+            background: var(--accent-light);
+            color: var(--accent);
+            flex-shrink: 0;
+        }
+
+        .settings-head-text { min-width: 0; }
 
         .settings-header h1 {
             font-size: 20px;
-            font-weight: 600;
+            font-weight: 700;
             color: var(--text-primary);
+            margin: 0;
+            line-height: 1.25;
+        }
+
+        .settings-sub {
+            margin: 3px 0 0;
+            font-size: 12px;
+            color: var(--text-muted);
         }
 
         .settings-header .badge {
             font-size: 11px;
-            font-weight: 500;
-            padding: 3px 8px;
+            font-weight: 600;
+            padding: 4px 10px;
             border-radius: 999px;
             background: var(--accent-light);
             color: var(--accent);
+            margin-left: auto;
+            white-space: nowrap;
+            flex-shrink: 0;
+        }
+
+        .settings-progress {
+            height: 4px;
+            background: var(--bg-tertiary);
+            flex-shrink: 0;
+        }
+
+        .settings-progress span {
+            display: block;
+            height: 100%;
+            border-radius: 0 999px 999px 0;
+            background: linear-gradient(90deg, var(--accent), var(--accent-hover));
+            transition: width 200ms ease;
         }
 
         .settings-body { padding: 24px; overflow-y: auto; flex: 1; }
 
-        .section { margin-bottom: 28px; }
+        .section {
+            margin-bottom: 16px;
+            padding: 18px;
+            background: var(--bg-tertiary);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+        }
         .section:last-of-type { margin-bottom: 0; }
 
         .section-title {
@@ -136,7 +198,7 @@
             gap: 8px;
         }
 
-        .section-title svg { flex-shrink: 0; }
+        .section-title svg { flex-shrink: 0; color: var(--accent); }
 
         .field-group { margin-bottom: 16px; }
         .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
@@ -153,10 +215,10 @@
 
         input[type="text"], input[type="password"], input[type="number"], select, textarea {
             width: 100%;
-            padding: 10px 12px;
+            padding: 11px 14px;
             background: var(--bg-primary);
             border: 1px solid var(--border);
-            border-radius: var(--radius-sm);
+            border-radius: 8px;
             color: var(--text-primary);
             font-family: var(--font-sans);
             font-size: 13px;
@@ -265,6 +327,39 @@
         }
         .config-switcher select { flex: 1; max-width: 300px; }
         .config-switcher .btn { flex-shrink: 0; }
+
+        /* Front page (API Settings): prominent primary action + footer bar */
+        #screenSettings .btn-primary {
+            background: linear-gradient(135deg, var(--accent), var(--accent-hover));
+            box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 35%, transparent);
+            margin-left: auto;
+        }
+        #screenSettings .btn-primary:hover:not(:disabled) {
+            transform: translateY(-1px);
+            box-shadow: 0 8px 22px color-mix(in srgb, var(--accent) 45%, transparent);
+        }
+        #screenSettings .btn-group {
+            align-items: center;
+            background: var(--bg-secondary);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 14px 16px;
+            margin-top: 18px;
+        }
+        #screenSettings .btn { border-radius: 8px; }
+        #screenSettings .btn-secondary:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+
+        @media (max-width: 640px) {
+            .screen-settings { padding: 12px; }
+            .settings-header { padding: 16px 18px; }
+            .settings-body { padding: 16px; }
+            .section { padding: 14px; }
+            .field-row { grid-template-columns: 1fr; }
+            #screenSettings .settings-container { max-height: calc(100vh - 24px); }
+            #screenSettings .btn-group { flex-direction: column; align-items: stretch; }
+            #screenSettings .btn-group .btn { width: 100%; justify-content: center; }
+            #screenSettings .btn-primary { margin-left: 0; order: -1; }
+        }
 
         /* ============================================================
            SCREEN 3: Welcome
@@ -535,6 +630,10 @@
         .table-search input { flex: 1; padding: 6px 10px; font-size: 12px; }
         .table-export-btn { display: inline-flex; align-items: center; gap: 4px; padding: 5px 10px; font-size: 11px; font-weight: 500; color: var(--text-secondary); background: var(--bg-card); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; white-space: nowrap; transition: all var(--transition); }
         .table-export-btn:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-light); }
+        /* Per-table Chart view (Bar/Line/Pie over the displayed numbers) */
+        .table-export-btn.active { background: var(--accent-light); color: var(--accent); border-color: var(--accent); }
+        .table-chart-view { padding: 10px 12px; }
+        .table-chart-controls { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--border); font-size: 11px; color: var(--text-muted); }
 
         /* Charts */
         .message.assistant .kpi-grid + .chart-grid { margin-top: 4px; }
@@ -909,6 +1008,15 @@
         #screenLogin .btn-group .btn { flex: 1; }
         #screenLogin .btn-primary { background: #4ade80; color: #14532d; }
         #screenLogin .btn-primary:hover:not(:disabled) { background: #22c55e; color: #052e16; }
+        /* Login polish (same simple layout): softer elevated card, green
+           focus ring matching the Login button, subtle green gradient. */
+        #screenLogin .settings-container { box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35), var(--shadow-sm); }
+        #screenLogin input[type="text"]:focus, #screenLogin input[type="password"]:focus { border-color: #22c55e; box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.25); }
+        #screenLogin .btn-primary { background: linear-gradient(135deg, #4ade80, #22c55e); box-shadow: 0 6px 18px rgba(34, 197, 94, 0.35); }
+        #screenLogin .btn-primary:hover:not(:disabled) { background: linear-gradient(135deg, #22c55e, #16a34a); transform: translateY(-1px); }
+        @media (max-width: 640px) {
+            #screenLogin .settings-container { max-height: calc(100vh - 24px); }
+        }
 
         /* New Chat / Upgrade / Admin backgrounds: neutral (no blue fill),
            matching the warm chat palette; modals aligned to the same. */
@@ -1177,12 +1285,18 @@
     <div class="screen screen-settings active" id="screenSettings">
         <div class="settings-container">
             <div class="settings-header">
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: var(--accent);">
-                    <rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/>
-                </svg>
-                <h1>API Settings</h1>
+                <span class="settings-icon" aria-hidden="true">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/>
+                    </svg>
+                </span>
+                <div class="settings-head-text">
+                    <h1>API Settings</h1>
+                    <p class="settings-sub">Connect your company data source to start chatting.</p>
+                </div>
                 <span class="badge" id="screenIndicator">Step 1 of 4</span>
             </div>
+            <div class="settings-progress" aria-hidden="true"><span style="width: 25%;"></span></div>
 
             <div class="settings-body">
                 <!-- Company add removed; company name comes from domain. -->
@@ -1348,12 +1462,18 @@
     <div class="screen screen-settings" id="screenLogin">
         <div class="settings-container">
             <div class="settings-header">
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: var(--accent);">
-                    <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
-                </svg>
-                <h1>Login</h1>
+                <span class="settings-icon" aria-hidden="true">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+                    </svg>
+                </span>
+                <div class="settings-head-text">
+                    <h1>Login</h1>
+                    <p class="settings-sub">Welcome back — sign in to continue.</p>
+                </div>
                 <span class="badge">Step 2 of 4</span>
             </div>
+            <div class="settings-progress" aria-hidden="true"><span style="width: 50%;"></span></div>
 
             <div class="settings-body">
                 <form id="loginForm" novalidate onsubmit="handleLogin(event)">
@@ -4431,6 +4551,150 @@
             return out.join('\n');
         }
 
+        // Table -> Chart view (frontend only): a "Chart" button in each
+        // chartable table's existing toolbar (Search/Excel/PDF row, or the
+        // report-card header actions) switches that table to a Bar/Line/Pie
+        // graph built ONLY from the numbers already displayed in the table
+        // (same figures through renderChart; no backend/LLM call, nothing
+        // recomputed). Total/opening rows are left out of the graph, rows
+        // hidden by the table search are excluded, and pagination-hidden
+        // rows stay included. Monthly Ledger tables DO get the button
+        // (month rows with Opening/Period/Closing columns chart naturally,
+        // e.g. the Closing trend); its ledger-name banner row (no numbers)
+        // is left out. Balance Sheet tables keep their message-level
+        // Table/Chart toggle; tables inside chart cards and the detailed
+        // ledger report (transaction rows) get no button, and neither does
+        // a table with no numeric column or fewer than 2 chartable rows
+        // (e.g. a single-account Trial Balance).
+        function parseChartNumber(text) {
+            let s = String(text ?? '').trim().replace(/\*\*/g, '');
+            if (!s) return null;
+            let negative = false;
+            if (/^\(.*\)$/.test(s)) { negative = true; s = s.slice(1, -1).trim(); }
+            s = s.replace(/^(Rs\.?|NPR)\s*/i, '').replace(/,/g, '').replace(/%$/, '').trim();
+            if (!/^[-+]?\d+(\.\d+)?$/.test(s)) return null;
+            const n = parseFloat(s);
+            return Number.isFinite(n) ? (negative ? -n : n) : null;
+        }
+
+        function tableChartData(table) {
+            const headRows = table.querySelectorAll('thead tr');
+            if (!headRows.length) return null;
+            const headers = Array.from(headRows[headRows.length - 1].querySelectorAll('th')).map(th => th.textContent.trim());
+            if (headers.length < 2) return null;
+            const rows = Array.from(table.querySelectorAll('tbody tr')).filter(tr =>
+                !tr.classList.contains('row-total') && !tr.classList.contains('row-opening')
+                && !tr.classList.contains('ledger-name-row')
+                && !tr.classList.contains('filter-hidden') && !tr.classList.contains('group-hidden'));
+            if (rows.length < 2) return null;
+            // Banner rows with no numbers at all (e.g. the Monthly Ledger
+            // ledger-name row, before its class is applied) are not data.
+            const rowCells = rows.map(tr => Array.from(tr.querySelectorAll('td')).map(td => td.textContent.trim()))
+                .filter(cells => cells.some(c => parseChartNumber(c) !== null));
+            if (rowCells.length < 2) return null;
+            let labelIdx = headers.findIndex((_, i) => {
+                const vals = rowCells.map(r => r[i] ?? '').filter(v => v !== '');
+                return vals.length > 0 && vals.filter(v => parseChartNumber(v) === null).length >= Math.ceil(vals.length / 2);
+            });
+            if (labelIdx < 0) labelIdx = 0;
+            const numericIdxs = headers.map((_, i) => i).filter(i => {
+                if (i === labelIdx) return false;
+                const vals = rowCells.map(r => r[i] ?? '').filter(v => v !== '');
+                return vals.length > 0 && vals.every(v => parseChartNumber(v) !== null);
+            });
+            if (!numericIdxs.length) return null;
+            return {
+                labels: rowCells.map((r, ri) => (r[labelIdx] || '') || `Row ${ri + 1}`),
+                series: numericIdxs.map(i => ({
+                    name: headers[i] || `Column ${i + 1}`,
+                    data: rowCells.map(r => { const n = parseChartNumber(r[i] ?? ''); return n === null ? 0 : n; }),
+                })),
+            };
+        }
+
+        function initTableChartView(table) {
+            const wrap = table.closest('.table-wrapper');
+            if (!wrap || wrap.querySelector('.table-chart-btn')) return;
+            if (table.closest('.chart') || wrap.classList.contains('bs-report')
+                || wrap.classList.contains('ledger-report')) return;
+            if (!tableChartData(table)) return; // no numeric column / <2 rows -> no chart option
+            let toolbar = wrap.querySelector(':scope > .table-search') || wrap.querySelector('.report-actions');
+            if (!toolbar) {
+                toolbar = document.createElement('div');
+                toolbar.className = 'table-search';
+                wrap.insertBefore(toolbar, wrap.firstChild);
+            }
+            const chartBtn = document.createElement('button');
+            chartBtn.type = 'button';
+            chartBtn.className = 'table-export-btn table-chart-btn';
+            chartBtn.title = 'View this table as a chart (Bar / Line / Pie)';
+            chartBtn.textContent = 'Chart';
+            toolbar.appendChild(chartBtn);
+
+            const view = document.createElement('div');
+            view.className = 'table-chart-view';
+            view.style.display = 'none';
+            const holder = document.createElement('div');
+            holder.className = 'table-chart-holder';
+            const controls = document.createElement('div');
+            controls.className = 'table-chart-controls';
+            const typeBtns = {};
+            ['bar', 'line', 'pie'].forEach(type => {
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'table-export-btn';
+                b.textContent = type[0].toUpperCase() + type.slice(1);
+                b.title = `Show as ${type} chart`;
+                b.addEventListener('click', () => showChart(type));
+                controls.appendChild(b);
+                typeBtns[type] = b;
+            });
+            const tableBtn = document.createElement('button');
+            tableBtn.type = 'button';
+            tableBtn.className = 'table-export-btn';
+            tableBtn.textContent = 'Table';
+            tableBtn.title = 'Back to the table';
+            tableBtn.addEventListener('click', showTable);
+            controls.appendChild(tableBtn);
+            view.appendChild(controls);
+            view.appendChild(holder);
+            const scrollWrap = table.closest('.report-table-scroll');
+            const hideTargets = [scrollWrap || table, wrap.querySelector(':scope > .report-pagination')].filter(Boolean);
+            if (scrollWrap) scrollWrap.parentNode.insertBefore(view, scrollWrap.nextSibling);
+            else table.parentNode.insertBefore(view, table.nextSibling);
+
+            let currentType = 'bar';
+            function showChart(type) {
+                const data = tableChartData(table);
+                if (!data) { showTable(); return; }
+                currentType = type;
+                const titleEl = wrap.querySelector('.report-title');
+                holder.innerHTML = renderChart({
+                    type,
+                    title: titleEl ? titleEl.textContent.trim() : 'Chart',
+                    labels: data.labels,
+                    series: type === 'pie' ? data.series.slice(0, 1) : data.series,
+                    show_table: false,
+                });
+                view.style.display = '';
+                hideTargets.forEach(el => { el.style.display = 'none'; });
+                chartBtn.classList.add('active');
+                chartBtn.textContent = 'Table';
+                Object.entries(typeBtns).forEach(([t, b]) => b.classList.toggle('active', t === type));
+            }
+            function showTable() {
+                view.style.display = 'none';
+                hideTargets.forEach(el => { el.style.display = ''; });
+                chartBtn.classList.remove('active');
+                chartBtn.textContent = 'Chart';
+                Object.values(typeBtns).forEach(b => b.classList.remove('active'));
+            }
+            chartBtn.addEventListener('click', () => {
+                if (view.style.display === 'none') showChart(currentType);
+                else showTable();
+            });
+        }
+
         function makeTableSortable(table) {
             const headers = table.querySelectorAll('thead tr:last-child th');
             headers.forEach((th, idx) => {
@@ -4445,6 +4709,7 @@
                 searchInput.addEventListener('input', (e) => filterTable(e.target));
             }
             initReportPagination(table);
+            initTableChartView(table);
             if (wrap?.classList.contains('ledger-report')) initLedgerFilters(wrap);
             if (wrap?.classList.contains('monthly-ledger')) {
                 const bodyRows = Array.from(table.querySelectorAll('tbody tr'));
